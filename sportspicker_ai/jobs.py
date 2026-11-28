@@ -57,7 +57,9 @@ class _Run:
         try:
             result = await agent.invoke_async(prompt, limits={"total_tokens": left})
         except Exception as exc:
-            self.calls.append(usage_from_strands(self.spec.seat.model_id, None, started_at=started,
+            # The turns made before the failure were billed: count them.
+            spent = dict(agent.event_loop_metrics.accumulated_usage)
+            self.calls.append(usage_from_strands(self.spec.seat.model_id, spent, started_at=started,
                                                  ended_at=datetime.now(timezone.utc), error=exc))
             raise
         self.calls.append(usage_from_strands(
@@ -92,7 +94,7 @@ def _brief(game: dict) -> str:
 async def _play(r: _Run) -> str:
     round_ = await r.port.tool(r.spec.run_id, "round_games", {})
     chosen = []
-    for game in [g for g in round_["games"] if not g["picked"]]:
+    for game in [g for g in round_["games"] if not g["picked"] and not g["locked"]]:
         decision = await r.decide_game(game, await r.ask(_brief(game)))
         chosen.append((game, decision))
     stakes = {}
@@ -109,7 +111,11 @@ async def _play(r: _Run) -> str:
 
 async def _suggest(r: _Run) -> str:
     round_ = await r.port.tool(r.spec.run_id, "round_games", {})
-    game = next(g for g in round_["games"] if g["match_id"] == r.spec.match_id)
+    game = next((g for g in round_["games"] if g["match_id"] == r.spec.match_id), None)
+    if game is None:
+        raise LookupError("the game is not in this round")
+    if game["locked"]:
+        return f"{game['away']['name']} at {game['home']['name']} has locked: no suggestion"
     gathered = await r.ask(_brief(game))
     d = await r.decide_game(game, gathered)
     agree = d.samples.count(d.answer)
@@ -133,11 +139,14 @@ JOBS = {"play": _play, "suggest": _suggest, "recap": _recap, "chat": _chat}
 async def run(request: AdmitRequest, port: Port, *, model_factory: Callable, secrets: Callable[[str], str],
               approved_hosts: Callable[[], set[str]] | set, resolve=None) -> RunOutcome:
     spec = await port.admit(request)  # AdmitRefused propagates: no run, nothing to record
-    hosts = approved_hosts() if callable(approved_hosts) else approved_hosts
-    clients, notes = open_sources(spec.sources, secrets=secrets, approved_hosts=hosts, resolve=resolve)
-    r = _Run(spec, port, model_factory(spec.seat), clients)
-    outcome = RunOutcome(status="failed", reply=None, error="not started", notes=tuple(notes))
+    r = _Run(spec, port, None, [])
+    notes: list[str] = []
+    outcome = RunOutcome(status="failed", reply=None, error="not started", notes=())
     try:
+        # Setup inside the try: a run that cannot start is still recorded, failed.
+        hosts = approved_hosts() if callable(approved_hosts) else approved_hosts
+        r.tools, notes = open_sources(spec.sources, secrets=secrets, approved_hosts=hosts, resolve=resolve)
+        r.model = model_factory(spec.seat)
         reply = await JOBS[spec.job](r)
         outcome = RunOutcome(status="done", reply=reply, error=None, notes=tuple(notes))
     except _CeilingReached:

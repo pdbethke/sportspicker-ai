@@ -11,7 +11,7 @@ SEAT = Seat(name="s", provider="bedrock", model_id="global.anthropic.claude-haik
 
 
 def game(match_id, picked=False):
-    return {"match_id": match_id, "kickoff": "2030-01-01T18:00:00+00:00", "picked": picked, "line": None,
+    return {"match_id": match_id, "kickoff": "2030-01-01T18:00:00+00:00", "picked": picked, "locked": False, "line": None,
             "home": {"team_id": match_id * 10 + 1, "name": f"Home{match_id}"},
             "away": {"team_id": match_id * 10 + 2, "name": f"Away{match_id}"}}
 
@@ -87,8 +87,8 @@ async def test_the_model_never_holds_a_write_tool():
     port = FakePort(games=[game(1)])
     model = StubModel(replies=[gather()], answers=[{"answer": "home"}] * 3)
     await run(request(), port, model_factory=lambda seat: model, secrets=no_secrets, approved_hosts=set)
-    offered = str(model.prompts)  # Strands sends the tool list with the first message
-    assert "submit_picks" not in offered and "save_recap" not in offered
+    offered = {name for turn in model.offered for name in turn}
+    assert offered == {"team_form"}  # the agent's read tool, and no write tool
 
 
 async def test_a_failure_mid_run_still_records_the_calls_made():
@@ -154,3 +154,43 @@ async def test_the_run_stops_at_the_seat_s_token_ceiling():
     model = StubModel(replies=[gather(), gather()], answers=[{"answer": "home"}] * 2)
     outcome = await run(request(), port, model_factory=lambda seat: model, secrets=no_secrets, approved_hosts=set)
     assert outcome.status == "failed" and outcome.error == "token ceiling reached"
+
+
+async def test_a_failure_inside_the_agent_s_loop_still_counts_the_turns_it_made():
+    # One invoke: a tool call (turn 1, priced), then the provider fails (turn 2).
+    port = FakePort(games=[game(1)])
+    model = StubModel(replies=[("tool", "team_form", {"team_id": 11}), RuntimeError("throttled")])
+    outcome = await run(request(), port, model_factory=lambda seat: model, secrets=no_secrets, approved_hosts=set)
+    assert outcome.status == "failed"
+    (calls, _, _), = port.records
+    assert sum(c.input_tokens for c in calls) == 100  # the first turn's usage, not zero
+
+
+async def test_a_setup_failure_is_recorded_as_a_failed_run():
+    port = FakePort(games=[game(1)])
+
+    def broken(seat):
+        raise RuntimeError("no such region")
+    outcome = await run(request(), port, model_factory=broken, secrets=no_secrets, approved_hosts=set)
+    assert outcome.status == "failed" and outcome.error == "RuntimeError"
+    assert [o.status for _, _, o in port.records] == ["failed"]
+
+
+async def test_play_leaves_locked_games_alone_and_stakes_only_open_ones():
+    locked = {**game(1), "locked": True}
+    port = FakePort(fmt="confidence", free_stakes=[1, 3], games=[locked, game(2), game(3)])
+    model = StubModel(replies=[gather(), gather()],
+                      answers=[{"answer": "home"}] * 3 + [{"answer": "home"}, {"answer": "away"}, {"answer": "home"}])
+    await run(request(), port, model_factory=lambda seat: model, secrets=no_secrets, approved_hosts=set)
+    picks = [p for n, a in port.tool_calls if n == "submit_picks" for p in a["picks"]]
+    assert [p["match_id"] for p in picks] == [2, 3]
+    assert {p["match_id"]: p["confidence"] for p in picks} == {2: 3, 3: 1}
+
+
+async def test_a_chat_without_a_round_is_offered_no_tools():
+    port = FakePort("chat", message="hi")
+    port.spec = AgentSpec(**{**port.spec.__dict__, "period_id": None})
+    model = StubModel(replies=[("text", "hello")])
+    await run(request("chat", message="hi"), port, model_factory=lambda seat: model, secrets=no_secrets,
+              approved_hosts=set)
+    assert model.offered == [[]]

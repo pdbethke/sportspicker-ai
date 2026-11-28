@@ -75,7 +75,11 @@ TOOLS: dict[str, ToolDef] = {t.name: t for t in (
 
 
 def allowed(spec: AgentSpec) -> list[ToolDef]:
-    """The read tools the agent has and its job allows, in vocabulary order."""
+    """The read tools the agent has and its job allows, in vocabulary order.
+    Every read tool is about a round, so a run without one (a chat) gets none
+    rather than tools that could only fail."""
+    if spec.period_id is None:
+        return []
     return [t for name, t in TOOLS.items()
             if name in spec.tools and spec.job in t.jobs and not t.writes]
 

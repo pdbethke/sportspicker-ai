@@ -17,6 +17,8 @@ class StubModel(Model):
         self.replies = list(replies)   # for stream: see stream()
         self.config = {"model_id": model_id}
         self.prompts: list = []
+        #: The tool names offered on each streamed turn.
+        self.offered: list[list[str]] = []
 
     def update_config(self, **config):
         self.config.update(config)
@@ -35,6 +37,7 @@ class StubModel(Model):
     async def stream(self, messages, tool_specs=None, system_prompt=None, **kwargs):
         """Each reply is ("text", str) or ("tool", name, input) or an Exception."""
         self.prompts.append(messages)
+        self.offered.append([t["name"] for t in (tool_specs or [])])
         reply = self.replies.pop(0)
         if isinstance(reply, BaseException):
             raise reply
