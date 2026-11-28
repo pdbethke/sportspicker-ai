@@ -77,6 +77,12 @@ class RecordedDecision:
     decision: Decision
 
 
+#: The HTTP status each refusal answers with, wherever a run is asked for.
+REFUSAL_STATUS = {"ai_not_set_up": 409, "agent_not_found": 404, "not_found": 404, "agent_disabled": 409,
+                  "seat_disabled": 409, "not_assigned": 409, "not_granted": 403, "not_signed_in": 401,
+                  "no_cap": 409, "over_budget": 402, "bad_request": 400}
+
+
 class AdmitRefused(Exception):
     """The database side would not admit the run. `code` is stable
     (ai_not_set_up, agent_not_found, not_granted, over_budget, ...);
