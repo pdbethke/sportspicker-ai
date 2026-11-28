@@ -49,4 +49,4 @@ def test_every_refusal_code_has_a_status():
     from sportspicker_ai.ports import REFUSAL_STATUS
     assert set(REFUSAL_STATUS) == {"ai_not_set_up", "agent_not_found", "not_found", "agent_disabled", "seat_disabled",
                                    "not_assigned", "not_granted", "not_signed_in", "no_cap", "over_budget",
-                                   "bad_request"}
+                                   "bad_request", "not_playable"}
