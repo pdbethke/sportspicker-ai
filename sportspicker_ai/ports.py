@@ -70,6 +70,24 @@ class RunOutcome:
 
 
 @dataclass(frozen=True)
+class RecordedDecision:
+    """A decision and the game it was about."""
+    period_id: int | None
+    match_id: int
+    decision: Decision
+
+
+class AdmitRefused(Exception):
+    """The database side would not admit the run. `code` is stable
+    (ai_not_set_up, agent_not_found, not_granted, over_budget, ...);
+    `message` is what the member is shown."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code, self.message = code, message
+
+
+@dataclass(frozen=True)
 class DueRun:
     agent_slug: str
     club_id: int
@@ -81,7 +99,7 @@ class Port(Protocol):
 
     async def tool(self, run_id: str, name: str, args: dict) -> dict: ...
 
-    async def record(self, run_id: str, calls: list[CallUsage], decisions: list[Decision],
+    async def record(self, run_id: str, calls: list[CallUsage], decisions: list[RecordedDecision],
                      outcome: RunOutcome) -> None: ...
 
     async def due(self, within: timedelta) -> list[DueRun]: ...

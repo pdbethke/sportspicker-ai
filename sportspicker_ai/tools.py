@@ -5,8 +5,10 @@ SportsPicker's tools, as an agent sees them.
 Each tool here is a name, a description the model reads, and the arguments
 it takes. None of them does anything itself: calling one sends its checked
 arguments through the port, and the database side decides what the agent
-may see or change. Two tools write, and each only in one job: `submit_picks`
-(play) and `save_recap` (recap).
+may see or change. Two tools write, each in one job: `submit_picks` (play)
+and `save_recap` (recap). The model is never handed either: the job runner
+calls them with what the run decided, so nothing a source says can make the
+agent write.
 """
 from dataclasses import dataclass
 
@@ -73,8 +75,9 @@ TOOLS: dict[str, ToolDef] = {t.name: t for t in (
 
 
 def allowed(spec: AgentSpec) -> list[ToolDef]:
-    """The agent's tools that its job allows, in vocabulary order."""
-    return [t for name, t in TOOLS.items() if name in spec.tools and spec.job in t.jobs]
+    """The read tools the agent has and its job allows, in vocabulary order."""
+    return [t for name, t in TOOLS.items()
+            if name in spec.tools and spec.job in t.jobs and not t.writes]
 
 
 def _tool_spec(tool: ToolDef) -> dict:

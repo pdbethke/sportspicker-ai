@@ -57,10 +57,16 @@ async def test_bad_arguments_never_reach_the_port():
 async def test_a_port_refusal_reaches_the_model_as_an_error_not_a_crash():
     class Refusing(FakePort):
         async def tool(self, run_id, name, args):
-            raise PermissionError("not_yours: that pick belongs to another member")
-    (tool,) = port_tools(spec("play", ["submit_picks"]), Refusing())
-    result = await tool._tool_func({"toolUseId": "u1", "input": {"picks": [{"match_id": 1, "team_id": 2, "confidence": None}]}})
+            raise PermissionError("not_yours: that team is in another club's contest")
+    (tool,) = port_tools(spec("play", ["team_form"]), Refusing())
+    result = await tool._tool_func({"toolUseId": "u1", "input": {"team_id": 2}})
     assert result["status"] == "error" and "not_yours" in result["content"][0]["text"]
+
+
+def test_write_tools_are_never_handed_to_the_model():
+    names = [t.tool_name for t in port_tools(spec("play", ["submit_picks", "team_form"]), FakePort())]
+    assert names == ["team_form"]
+    assert port_tools(spec("recap", ["save_recap"]), FakePort()) == []
 
 
 def test_the_agent_takes_the_instructions_and_only_allowed_tools_and_needs_a_model():
