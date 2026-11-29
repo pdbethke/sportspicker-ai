@@ -1,0 +1,197 @@
+# SPDX-License-Identifier: Elastic-2.0
+import json
+
+import pytest
+from botocore.exceptions import ClientError
+
+from sportspicker_ai.refusals import NOT_ON_ACCOUNT, USE_CASE_FORM
+from sportspicker_ai.setup import Clients, SeatState, SetupStopped, check_seats, list_models, setup
+
+HAIKU_45 = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
+HAIKU_55 = "global.anthropic.claude-haiku-5-5"
+
+
+def _refusal(code, message):
+    return ClientError({"Error": {"Code": code, "Message": message}}, "op")
+
+
+FORM_MISSING = _refusal("ResourceNotFoundException", "You have not filled out the request form.")
+NOT_SUBMITTED = _refusal("ResourceNotFoundException", "Model use case details have not been submitted for this account.")
+NOT_HERE = _refusal("AccessDeniedException", "anthropic.claude-haiku-5-5 is not available for this account.")
+
+
+class Bedrock:
+    def __init__(self, form_in=False, profiles=(HAIKU_45, HAIKU_55)):
+        self.form_in, self.profiles, self.sent = form_in, list(profiles), []
+
+    def get_use_case_for_model_access(self):
+        if not self.form_in:
+            raise FORM_MISSING
+        return {"formData": b"{}"}
+
+    def put_use_case_for_model_access(self, formData):
+        self.sent.append(json.loads(formData))
+        self.form_in = True
+
+    def list_inference_profiles(self, **kw):
+        return {"inferenceProfileSummaries": [{"inferenceProfileId": p} for p in self.profiles]}
+
+
+class Runtime:
+    """Answers each model id with ok or the refusal given for it."""
+    def __init__(self, refusals=None):
+        self.refusals, self.asked = dict(refusals or {}), []
+
+    def converse_stream(self, modelId, **kw):
+        self.asked.append(modelId)
+        if modelId in self.refusals:
+            raise self.refusals[modelId]
+        return {"stream": iter([{"metadata": {"usage": {"inputTokens": 14, "outputTokens": 2}}}])}
+
+
+class Sts:
+    def __init__(self, error=None):
+        self.error = error
+
+    def get_caller_identity(self):
+        if self.error:
+            raise self.error
+        return {"Account": "123456789012"}
+
+
+class Sink:
+    def __init__(self, seats=(), caps=()):
+        self.seat_rows = {s.name: s for s in seats}
+        self.caps, self.checks, self.written = set(caps), [], []
+
+    def seats(self):
+        return list(self.seat_rows.values())
+
+    def set_seat(self, name, model_id, samples, max_tokens_per_run):
+        self.written.append(("seat", name, model_id, samples, max_tokens_per_run))
+        self.seat_rows[name] = SeatState(name=name, model_id=model_id, enabled=True, check_result=None)
+
+    def record_check(self, name, result):
+        self.checks.append((name, result))
+        s = self.seat_rows[name]
+        self.seat_rows[name] = SeatState(s.name, s.model_id, s.enabled, result)
+
+    def has_cap(self, club):
+        return club in self.caps
+
+    def set_cap(self, club, monthly_usd):
+        self.written.append(("cap", club, monthly_usd))
+        self.caps.add(club)
+
+
+ANSWERS = {"company-name": "Example Picks", "company-website": "https://example.org",
+           "intended-users": "external", "industry": "Entertainment", "other-industry": "",
+           "use-cases": "AI members that pick games in a pick'em club.", "confirm": "yes",
+           "model": HAIKU_45, "seat-name": "haiku", "samples": "3", "max-tokens-per-run": "20000",
+           "monthly-usd": "5"}
+
+
+def _asker(answers):
+    asked = []
+
+    def ask(key, question):
+        asked.append(key)
+        if key not in answers:
+            raise SetupStopped(f"--{key} is required")
+        return answers[key]
+    ask.asked = asked
+    return ask
+
+
+def _run(clients, sink, answers=ANSWERS, club="demo"):
+    said = []
+    ask = _asker(answers)
+    setup(clients, sink, ask, said.append, club=club)
+    return said, ask.asked
+
+
+def test_a_fresh_account_and_install_end_ready():
+    bedrock, runtime = Bedrock(), Runtime(refusals={HAIKU_55: NOT_HERE})
+    sink = Sink()
+    said, asked = _run(Clients(bedrock=bedrock, runtime=runtime, sts=Sts()), sink)
+    assert bedrock.sent == [{"companyName": "Example Picks", "companyWebsite": "https://example.org",
+                             "intendedUsers": "1", "industryOption": "Entertainment", "otherIndustryOption": "",
+                             "useCases": "AI members that pick games in a pick'em club."}]
+    assert ("seat", "haiku", HAIKU_45, 3, 20000) in sink.written and ("cap", "demo", "5") in sink.written
+    assert sink.checks == [("haiku", "ok")]
+    text = "\n".join(said)
+    assert NOT_ON_ACCOUNT in text  # the refused model is shown, with why
+    assert "Example Picks" in text  # the operator saw what was sent before confirming
+    assert asked.index("confirm") > asked.index("use-cases")
+
+
+def test_the_form_is_not_sent_without_a_typed_yes():
+    bedrock = Bedrock()
+    with pytest.raises(SetupStopped, match="not sent"):
+        _run(Clients(bedrock=bedrock, runtime=Runtime(), sts=Sts()), Sink(), {**ANSWERS, "confirm": "y"})
+    assert bedrock.sent == []
+
+
+def test_a_rerun_after_it_is_done_sends_nothing_and_asks_nothing():
+    bedrock, runtime = Bedrock(form_in=True), Runtime()
+    sink = Sink(seats=[SeatState("haiku", HAIKU_45, True, "ok")], caps={"demo"})
+    said, asked = _run(Clients(bedrock=bedrock, runtime=runtime, sts=Sts()), sink, answers={})
+    assert asked == [] and bedrock.sent == [] and sink.written == []
+    assert runtime.asked == [HAIKU_45] and sink.checks == [("haiku", "ok")]  # re-proven, cheaply
+
+
+def test_just_after_the_form_access_may_lag_and_setup_says_come_back():
+    runtime = Runtime(refusals={HAIKU_45: NOT_SUBMITTED, HAIKU_55: NOT_SUBMITTED})
+    sink = Sink()
+    with pytest.raises(SetupStopped, match="15 minutes"):
+        _run(Clients(bedrock=Bedrock(), runtime=runtime, sts=Sts()), sink)
+    assert sink.written == [] and sink.checks == []
+
+
+def test_an_existing_seat_bedrock_refuses_is_recorded_and_stops():
+    sink = Sink(seats=[SeatState("haiku", HAIKU_55, True, None)])
+    with pytest.raises(SetupStopped, match="haiku"):
+        _run(Clients(bedrock=Bedrock(form_in=True), runtime=Runtime(refusals={HAIKU_55: NOT_HERE}), sts=Sts()),
+             sink, answers={})
+    assert sink.checks == [("haiku", NOT_ON_ACCOUNT)]
+
+
+def test_a_model_not_offered_is_refused():
+    with pytest.raises(SetupStopped, match="not one this account can call"):
+        _run(Clients(bedrock=Bedrock(form_in=True), runtime=Runtime(refusals={HAIKU_55: NOT_HERE}), sts=Sts()),
+             Sink(), {**ANSWERS, "model": HAIKU_55})
+
+
+def test_bad_credentials_stop_before_anything_is_asked():
+    from botocore.exceptions import LoginRefreshRequired
+    with pytest.raises(SetupStopped, match="aws login"):
+        _run(Clients(bedrock=Bedrock(), runtime=Runtime(), sts=Sts(error=LoginRefreshRequired())), Sink(), {})
+
+
+def test_a_missing_answer_with_no_prompt_names_itself_and_sends_nothing():
+    bedrock = Bedrock()
+    answers = {k: v for k, v in ANSWERS.items() if k != "company-website"}
+    with pytest.raises(SetupStopped, match="--company-website"):
+        _run(Clients(bedrock=bedrock, runtime=Runtime(), sts=Sts()), Sink(), answers)
+    assert bedrock.sent == []
+
+
+def test_a_bad_number_is_refused_naming_it():
+    with pytest.raises(SetupStopped, match="samples"):
+        _run(Clients(bedrock=Bedrock(form_in=True), runtime=Runtime(), sts=Sts()), Sink(), {**ANSWERS, "samples": "three"})
+
+
+def test_without_a_club_no_budget_is_asked():
+    sink = Sink()
+    said, asked = _run(Clients(bedrock=Bedrock(form_in=True), runtime=Runtime(), sts=Sts()), sink, club=None)
+    assert "monthly-usd" not in asked and not any(w[0] == "cap" for w in sink.written)
+
+
+def test_list_models_probes_each_candidate_and_check_seats_records_each():
+    runtime = Runtime(refusals={HAIKU_55: NOT_HERE})
+    probes = list_models(Clients(bedrock=Bedrock(), runtime=runtime, sts=Sts()), lambda s: None)
+    assert {(p.model_id, p.ok) for p in probes} == {(HAIKU_45, True), (HAIKU_55, False)}
+    sink = Sink(seats=[SeatState("a", HAIKU_45, True, None), SeatState("b", HAIKU_55, True, None),
+                       SeatState("off", HAIKU_45, False, None)])
+    check_seats(Clients(bedrock=Bedrock(), runtime=runtime, sts=Sts()), sink, lambda s: None)
+    assert sink.checks == [("a", "ok"), ("b", NOT_ON_ACCOUNT)]
