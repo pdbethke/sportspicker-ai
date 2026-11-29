@@ -194,3 +194,19 @@ async def test_a_chat_without_a_round_is_offered_no_tools():
     await run(request("chat", message="hi"), port, model_factory=lambda seat: model, secrets=no_secrets,
               approved_hosts=set)
     assert model.offered == [[]]
+
+
+async def test_a_run_refused_by_bedrock_says_why_in_our_words():
+    from botocore.exceptions import ClientError
+
+    from sportspicker_ai.refusals import USE_CASE_FORM
+    refusal = ClientError({"Error": {"Code": "ResourceNotFoundException",
+                                     "Message": "Model use case details have not been submitted for this account."}},
+                          "ConverseStream")
+    port = FakePort(games=[game(1)])
+    model = StubModel(replies=[refusal], answers=[])
+    outcome = await run(request(), port, model_factory=lambda seat: model, secrets=no_secrets,
+                        approved_hosts=set)
+    assert outcome.status == "failed" and outcome.error == USE_CASE_FORM
+    (calls, _, _), = port.records
+    assert calls and calls[-1].error == USE_CASE_FORM

@@ -23,6 +23,7 @@ from collections.abc import Callable
 from .agent import build_agent
 from .decide import DecisionFailed, Option, Question, decide
 from .ports import AdmitRequest, Port, RecordedDecision, RunOutcome
+from .refusals import describe
 from .sources import open_sources
 from .usage import CallUsage, usage_from_strands
 
@@ -151,8 +152,8 @@ async def run(request: AdmitRequest, port: Port, *, model_factory: Callable, sec
         outcome = RunOutcome(status="done", reply=reply, error=None, notes=tuple(notes))
     except _CeilingReached:
         outcome = RunOutcome(status="failed", reply=None, error=CEILING, notes=tuple(notes))
-    except Exception as exc:  # recorded below; the class name only, never a provider's body
-        outcome = RunOutcome(status="failed", reply=None, error=type(exc).__name__, notes=tuple(notes))
+    except Exception as exc:  # recorded below; our words for it, never a provider's body
+        outcome = RunOutcome(status="failed", reply=None, error=describe(exc), notes=tuple(notes))
     finally:
         await port.record(spec.run_id, r.calls, r.decisions, outcome)
     return outcome

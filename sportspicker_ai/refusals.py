@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: Elastic-2.0
+"""
+A failure in our own words.
+
+A run or call records only what failed, never the provider's message: that
+message can echo the prompt, and the prompt holds members' data. A bare class
+name ("ResourceNotFoundException") is safe but tells an operator nothing, so
+the refusals a first install meets are named here instead, each a fixed
+sentence that fits the 128-character error columns.
+
+A refusal is recognised by its error code plus a phrase of AWS's message. If
+AWS rewords it, the phrase stops matching and describe() falls back to the
+class name: the worst case is the old behaviour, never a wrong message.
+"""
+USE_CASE_FORM = ("Bedrock: Anthropic's use case form is not submitted for this AWS account "
+                 "(sportspicker ai setup submits it)")
+NOT_ON_ACCOUNT = ("Bedrock: this model is not available to this AWS account "
+                  "(its plan or region); sportspicker ai models lists what is")
+NO_MODEL_ACCESS = "Bedrock: this AWS account has no access to this model in this region"
+NEEDS_PROFILE = ("Bedrock: this model is called through an inference profile "
+                 "(a model id starting global. or us.)")
+NEEDS_CRT = 'AWS: aws login credentials need botocore[crt] (install the cli extra)'
+EXPIRED_LOGIN = "AWS: the aws login session has expired; run aws login again"
+NO_CREDENTIALS = "AWS: no credentials found for this profile or machine"
+
+#: (error code, a phrase of AWS's message, lowercased) -> ours.
+_CLIENT = (
+    ("ResourceNotFoundException", "use case details have not been submitted", USE_CASE_FORM),
+    ("AccessDeniedException", "is not available for this account", NOT_ON_ACCOUNT),
+    ("AccessDeniedException", "don't have access to the model", NO_MODEL_ACCESS),
+    ("ValidationException", "on-demand throughput isn", NEEDS_PROFILE),
+)
+
+
+def _classes(exc: BaseException) -> set[str]:
+    return {c.__name__ for c in type(exc).__mro__}
+
+
+def describe(exc: BaseException) -> str:
+    """Our sentence for a known refusal, else the exception's class name."""
+    response = getattr(exc, "response", None)
+    if isinstance(response, dict):
+        error = response.get("Error") or {}
+        code, message = str(error.get("Code", "")), str(error.get("Message", "")).lower()
+        for want_code, phrase, ours in _CLIENT:
+            if code == want_code and phrase in message:
+                return ours
+    names = _classes(exc)
+    if "MissingDependencyException" in names and "botocore[crt]" in str(exc):
+        return NEEDS_CRT
+    if "LoginRefreshRequired" in names:
+        return EXPIRED_LOGIN
+    if "NoCredentialsError" in names:
+        return NO_CREDENTIALS
+    return type(exc).__name__

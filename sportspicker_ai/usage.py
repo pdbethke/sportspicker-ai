@@ -5,8 +5,9 @@ What one model call used and cost.
 Cache reads
 and writes are counted apart from plain input, the cost comes from a dated
 price table, and an unknown price is None, never 0 (a zero would read as
-"free" and pass any cap). An error keeps only its exception's class name: a
-provider's error body can echo the prompt, and the prompt holds members' data.
+"free" and pass any cap). An error keeps only our own words for it
+(refusals.describe): a provider's error body can echo the prompt, and the
+prompt holds members' data.
 
 This module only measures. Writing the record is the database side's job
 (the record port), which is why a call goes across as JSON.
@@ -16,6 +17,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from .prices import Rates, price_for
+from .refusals import describe
 
 MILLION = Decimal(1_000_000)
 
@@ -73,4 +75,4 @@ def usage_from_strands(model_id: str, usage: dict | None, *, started_at: datetim
                   cache_write_tokens=int(usage.get("cacheWriteInputTokens", 0) or 0))
     return CallUsage(model_id=model_id, **tokens, cost_usd=cost(model_id, **tokens),
                      started_at=started_at, ended_at=ended_at,
-                     error=None if error is None else type(error).__name__)
+                     error=None if error is None else describe(error))

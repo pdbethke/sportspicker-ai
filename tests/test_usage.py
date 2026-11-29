@@ -44,3 +44,14 @@ def test_an_error_keeps_only_the_exception_s_class():
                               error=RuntimeError("provider said: secret body"))
     assert call.error == "RuntimeError"
     assert call.input_tokens == 0 and call.cost_usd == Decimal("0")
+
+
+def test_a_known_refusal_is_recorded_in_our_words_not_aws():
+    from botocore.exceptions import ClientError
+
+    from sportspicker_ai.refusals import USE_CASE_FORM
+    refusal = ClientError({"Error": {"Code": "ResourceNotFoundException",
+                                     "Message": "Model use case details have not been submitted for this account."}},
+                          "ConverseStream")
+    call = usage_from_strands(SONNET, None, started_at=T0, ended_at=T1, error=refusal)
+    assert call.error == USE_CASE_FORM
