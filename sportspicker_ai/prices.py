@@ -16,6 +16,10 @@ spend report to the cent. Cache writes are the 5-minute rate.
 A model id with no profile prefix (an in-region id) is priced as a regional
 profile: the higher of the two, so a cap errs toward stopping early.
 
+Claude Haiku 4.5 (read from the same page 2026-11-29) is here because the
+first account it ran on could call no 5.5 model yet. Its Bedrock id carries a
+date and version, and price_for matches ids exactly.
+
 Haiku 5.5 charges more for a prompt over 100,000 tokens (the whole request,
 cache reads and writes included): `long_prompt` holds that tier.
 """
@@ -58,6 +62,7 @@ PRICES: dict[str, Price] = {
         long_prompt=(100_000, Rates(*_d("0.50", "2.50", "0.05", "0.625")))),
     "anthropic.claude-sonnet-5-5": Price(*_d("2", "10", "0.10", "2.50"), as_of=AS_OF),
     "anthropic.claude-opus-5-5": Price(*_d("4", "20", "0.20", "5"), as_of=AS_OF),
+    "anthropic.claude-haiku-4-5-20251001-v1:0": Price(*_d("1", "5", "0.10", "1.25"), as_of=date(2026, 11, 29)),
 }
 
 
