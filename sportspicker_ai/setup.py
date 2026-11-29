@@ -168,8 +168,13 @@ def seat(clients: Clients, sink: Sink, ask: Ask, say: Say) -> None:
     if any(p.ok for _, p in checked):
         return
     if checked:
-        raise SetupStopped("Bedrock refused every enabled seat: "
-                           + "; ".join(f"{s.name}: {p.reason}" for s, p in checked))
+        if all(p.reason == USE_CASE_FORM for _, p in checked):
+            raise _stop_for([p for _, p in checked])
+        raise SetupStopped(
+            "Bedrock refused every enabled seat: "
+            + "; ".join(f"{s.name}: {p.reason}" for s, p in checked)
+            + ". Switch them off (" + ", ".join(f"sportspicker ai seat disable {s.name}" for s, _ in checked)
+            + ") and run setup again: it then offers the models this account can call")
     probes = list_models(clients, say)
     working = [p.model_id for p in probes if p.ok]
     if not working:

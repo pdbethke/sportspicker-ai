@@ -207,3 +207,17 @@ def test_an_asker_can_say_which_answer_is_missing():
     assert isinstance(caught.value, SetupStopped) and "--company-website" in str(caught.value)
     with pytest.raises(NeedAnswer, match="--yes"):
         ask("confirm", "Type yes to send it")
+
+
+def test_an_existing_seat_refused_just_after_the_form_says_come_back():
+    sink = Sink(seats=[SeatState("haiku", HAIKU_45, True, None)])
+    with pytest.raises(SetupStopped, match="15 minutes"):
+        _run(Clients(bedrock=Bedrock(), runtime=Runtime(refusals={HAIKU_45: NOT_SUBMITTED}), sts=Sts()), sink)
+
+
+def test_an_existing_seat_refused_for_good_says_how_to_replace_it():
+    sink = Sink(seats=[SeatState("old", HAIKU_55, True, None)])
+    with pytest.raises(SetupStopped) as caught:
+        _run(Clients(bedrock=Bedrock(form_in=True), runtime=Runtime(refusals={HAIKU_55: NOT_HERE}), sts=Sts()),
+             sink, answers={})
+    assert "sportspicker ai seat disable old" in str(caught.value) and NOT_ON_ACCOUNT in str(caught.value)
