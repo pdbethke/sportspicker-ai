@@ -195,3 +195,15 @@ def test_list_models_probes_each_candidate_and_check_seats_records_each():
                        SeatState("off", HAIKU_45, False, None)])
     check_seats(Clients(bedrock=Bedrock(), runtime=runtime, sts=Sts()), sink, lambda s: None)
     assert sink.checks == [("a", "ok"), ("b", NOT_ON_ACCOUNT)]
+
+
+def test_an_asker_can_say_which_answer_is_missing():
+    from sportspicker_ai.setup import NeedAnswer, answers_only
+    ask = answers_only({"company-name": "Example Picks"})
+    assert ask("company-name", "Company") == "Example Picks"
+    with pytest.raises(NeedAnswer) as caught:
+        ask("company-website", "Website (a project or GitHub page will do)")
+    assert (caught.value.key, caught.value.question) == ("company-website", "Website (a project or GitHub page will do)")
+    assert isinstance(caught.value, SetupStopped) and "--company-website" in str(caught.value)
+    with pytest.raises(NeedAnswer, match="--yes"):
+        ask("confirm", "Type yes to send it")

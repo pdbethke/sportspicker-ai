@@ -32,6 +32,30 @@ class SetupStopped(Exception):
     """Setup cannot go on; the message says what to do."""
 
 
+class NeedAnswer(SetupStopped):
+    """An answer nobody gave. Where the flow runs with no one to prompt (an
+    AWS install's agent function), the caller asks `question`, adds the answer
+    under `key` and runs the flow again; it resumes where it stopped."""
+
+    def __init__(self, key: str, question: str):
+        self.key, self.question = key, question
+        super().__init__(f"{flag(key)} is required: {question}")
+
+
+def flag(key: str) -> str:
+    """The command-line flag that gives the answer `key`."""
+    return "--yes" if key == "confirm" else f"--{key}"
+
+
+def answers_only(given: dict) -> Ask:
+    """An asker with no one to prompt: an answer given, else NeedAnswer."""
+    def ask(key: str, question: str) -> str:
+        if given.get(key) is not None:
+            return str(given[key])
+        raise NeedAnswer(key, question)
+    return ask
+
+
 @dataclass(frozen=True)
 class Clients:
     bedrock: object   # boto3 "bedrock": the use case form, the inference profiles
