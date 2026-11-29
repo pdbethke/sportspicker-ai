@@ -20,6 +20,8 @@ same process.
 | `prices.py` | What each Bedrock model costs, dated. A seat may only name a priced model. |
 | `decide.py` | A closed choice asked `samples` times; the answer is the most common, the confidence the share that agreed. |
 | `usage.py` | Tokens and cost per call. An unknown price is `None`, never 0. |
+| `refusals.py` | A failure in our own words: the refusals a first install meets get a fixed sentence; anything else stays its class name. A provider's message is never kept. |
+| `access.py` | What an AWS account needs before it can run an agent, checked and done from the terminal: credentials, Anthropic's use case form, which models this account can call (one tiny streamed call each). |
 | `hosts.py` | Which outside sources a run may reach: https, an approved host, public addresses only. |
 | `tools.py` | SportsPicker's tools as the model sees them. Write tools are never given to the model; the job runner calls them. |
 | `jobs.py` | The four jobs: play a round, suggest a pick, write a recap, chat. |

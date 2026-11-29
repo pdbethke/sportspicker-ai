@@ -1,0 +1,134 @@
+# SPDX-License-Identifier: Elastic-2.0
+"""
+What an AWS account needs before its Bedrock can run an agent, checked and
+done from the terminal: no console.
+
+- The credentials work (check_credentials).
+- Anthropic's use case form is in: Bedrock refuses every Claude call until it
+  is, and the form can be sent through the API (UseCaseForm, form_submitted,
+  submit_form). The six fields are the ones AWS documents for
+  PutUseCaseForModelAccess (Bedrock user guide, "Access Amazon Bedrock
+  foundation models", read 2026-11-29); their answers are the operator's and
+  nothing here stores them.
+- Which models this account can call now: the region's Anthropic inference
+  profiles that have a price (candidate_models), each proven by one tiny
+  streamed call (probe). Streamed because every run streams: on 2026-11-29 a
+  non-streaming call went through without the form while the streamed one,
+  rightly, did not.
+
+Every function takes the boto3 client it needs, so the caller decides whose
+credentials and which region, and a test can stub it.
+"""
+import json
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Literal
+
+from .prices import price_for
+from .refusals import describe
+from .usage import CallUsage, usage_from_strands
+
+IntendedUsers = Literal["internal", "external", "both"]
+_INTENDED = {"internal": "0", "external": "1", "both": "2"}
+#: The probe's whole prompt and its ceiling: a few dozen tokens, well under a cent.
+PROBE_PROMPT = "Reply with the single word: ok"
+PROBE_MAX_TOKENS = 16
+
+
+@dataclass(frozen=True)
+class UseCaseForm:
+    company_name: str
+    company_website: str
+    intended_users: IntendedUsers
+    industry: str
+    other_industry: str
+    use_cases: str
+
+    def __post_init__(self):
+        for name, limit, required in (("company_name", 128, True), ("company_website", 128, True),
+                                      ("industry", 128, True), ("other_industry", 128, False),
+                                      ("use_cases", 8192, True)):
+            value = getattr(self, name)
+            if not isinstance(value, str) or (required and not value.strip()):
+                raise ValueError(f"{name}: required")
+            if len(value) > limit:
+                raise ValueError(f"{name}: at most {limit} characters, not {len(value)}")
+        if self.intended_users not in _INTENDED:
+            raise ValueError(f"intended_users: one of {', '.join(_INTENDED)}, not {self.intended_users!r}")
+
+    def form_data(self) -> bytes:
+        """The JSON PutUseCaseForModelAccess takes (boto3 base64-encodes the blob)."""
+        return json.dumps({"companyName": self.company_name, "companyWebsite": self.company_website,
+                           "intendedUsers": _INTENDED[self.intended_users],
+                           "industryOption": self.industry, "otherIndustryOption": self.other_industry,
+                           "useCases": self.use_cases}).encode()
+
+
+def _code(exc: BaseException) -> str:
+    response = getattr(exc, "response", None)
+    return str(((response or {}).get("Error") or {}).get("Code", "")) if isinstance(response, dict) else ""
+
+
+def form_submitted(bedrock) -> bool:
+    """Whether the account's use case form is in. Only "not found" means it is
+    not; any other failure (no permission, throttled) propagates rather than
+    passing for a missing form, which would send it again."""
+    try:
+        bedrock.get_use_case_for_model_access()
+    except Exception as exc:
+        if _code(exc) == "ResourceNotFoundException":
+            return False
+        raise
+    return True
+
+
+def submit_form(bedrock, form: UseCaseForm) -> None:
+    bedrock.put_use_case_for_model_access(formData=form.form_data())
+
+
+def candidate_models(bedrock) -> list[str]:
+    """The region's Anthropic inference profiles that have a price, sorted.
+    Claude 4.5 and later are called only through a profile; a model with no
+    price could never count against a club's budget, so it is not offered."""
+    ids, token = [], None
+    while True:
+        page = bedrock.list_inference_profiles(typeEquals="SYSTEM_DEFINED", **({"nextToken": token} if token else {}))
+        ids += [p["inferenceProfileId"] for p in page.get("inferenceProfileSummaries", [])]
+        token = page.get("nextToken")
+        if not token:
+            break
+    return sorted(i for i in set(ids) if ".anthropic." in f".{i}" and price_for(i) is not None)
+
+
+@dataclass(frozen=True)
+class Probe:
+    model_id: str
+    ok: bool
+    reason: str | None  # refusals.describe of the failure; None when ok
+    usage: CallUsage
+
+
+def probe(runtime, model_id: str) -> Probe:
+    """One streamed call of a few dozen tokens: can this account run this
+    model right now? A refusal comes back described, never raised."""
+    started, usage, error = datetime.now(timezone.utc), None, None
+    try:
+        response = runtime.converse_stream(
+            modelId=model_id, messages=[{"role": "user", "content": [{"text": PROBE_PROMPT}]}],
+            inferenceConfig={"maxTokens": PROBE_MAX_TOKENS})
+        for event in response["stream"]:
+            if "metadata" in event:
+                usage = event["metadata"].get("usage")
+    except Exception as exc:  # a refusal is the answer here, not a crash
+        error = exc
+    call = usage_from_strands(model_id, usage, started_at=started, ended_at=datetime.now(timezone.utc), error=error)
+    return Probe(model_id=model_id, ok=error is None, reason=call.error, usage=call)
+
+
+def check_credentials(sts) -> str | None:
+    """None when the credentials work, else what is wrong (refusals.describe)."""
+    try:
+        sts.get_caller_identity()
+    except Exception as exc:
+        return describe(exc)
+    return None
