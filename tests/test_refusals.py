@@ -132,3 +132,9 @@ def test_a_setting_this_install_lacks_is_said_in_its_own_words():
     assert describe(NotSetUp("ANTHROPIC_API_KEY is not set on this install")) == \
         "ANTHROPIC_API_KEY is not set on this install"
     assert len(describe(NotSetUp("x" * 300))) == 128
+
+
+def test_a_ceiling_above_the_model_s_limit_is_named():
+    from sportspicker_ai.refusals import TOO_MANY_TOKENS
+    assert describe(_api_error("BadRequestError", 400, "invalid_request_error",
+                               "max_tokens: 100000 > 64000, which is the maximum allowed")) == TOO_MANY_TOKENS

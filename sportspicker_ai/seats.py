@@ -57,11 +57,37 @@ class Seat:
                              f"not {', '.join(sorted(unknown))}")
 
 
+#: The most tokens one call of each API model may write (Anthropic's models
+#: overview, read 2026-11-30). An anthropic seat's calls are capped at its
+#: max_tokens option, else its run ceiling, and the API refuses a cap above this.
+API_OUTPUT_LIMIT = {"claude-haiku-5-5": 128_000, "claude-sonnet-5-5": 128_000, "claude-opus-5-5": 128_000,
+                    "claude-haiku-4-5": 64_000, "claude-haiku-4-5-20251001": 64_000}
+
+
+def call_ceiling(seat: Seat) -> int:
+    """The most tokens one call of an anthropic seat may write."""
+    return int(seat.options.get("max_tokens", seat.max_tokens_per_run))
+
+
 def seat_error(seat: Seat) -> str | None:
     """Why a seat cannot be saved, or None."""
     if price_for(seat.provider, seat.model_id) is None:
         return f"no price is known for {seat.model_id}"
+    limit = API_OUTPUT_LIMIT.get(seat.model_id) if seat.provider == "anthropic" else None
+    if limit is not None and call_ceiling(seat) > limit:
+        return f"{seat.model_id} writes at most {limit} tokens a call; set its max_tokens option to at most that"
     return None
+
+
+def model_factory(*, bedrock_region, anthropic_key, boto_session=None):
+    """seat -> its Strands model. Each reader (a no-argument callable) is
+    called only for a seat of its provider, so an install sets only what its
+    seats use; a reader refuses with NotSetUp, in our words."""
+    def make(seat: Seat):
+        if seat.provider == "anthropic":
+            return model_for(seat, anthropic_key=anthropic_key())
+        return model_for(seat, region=bedrock_region(), boto_session=boto_session)
+    return make
 
 
 def model_for(seat: Seat, *, region: str | None = None, boto_session=None, anthropic_key: str | None = None):
@@ -77,7 +103,7 @@ def model_for(seat: Seat, *, region: str | None = None, boto_session=None, anthr
         if not anthropic_key:
             raise NotSetUp("anthropic_key: an anthropic seat needs the API key (ANTHROPIC_API_KEY)")
         return AnthropicModel(client_args={"api_key": anthropic_key}, model_id=seat.model_id,
-                              max_tokens=int(seat.options.get("max_tokens", seat.max_tokens_per_run)))
+                              max_tokens=call_ceiling(seat))
     from strands.models.bedrock import BedrockModel
 
     if not region:

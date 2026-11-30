@@ -81,3 +81,22 @@ def test_an_api_seat_s_model_needs_the_key_and_caps_each_call():
 def test_an_api_seat_needs_no_region():
     model = model_for(seat(provider="anthropic", model_id=API), anthropic_key="sk-test", region=None)
     assert model.get_config()["model_id"] == API
+
+
+def test_an_api_seat_s_per_call_ceiling_must_fit_the_model():
+    assert seat_error(seat(provider="anthropic", model_id="claude-haiku-4-5", max_tokens_per_run=100_000)) == (
+        "claude-haiku-4-5 writes at most 64000 tokens a call; set its max_tokens option to at most that")
+    assert seat_error(seat(provider="anthropic", model_id="claude-haiku-4-5", max_tokens_per_run=100_000,
+                           options={"max_tokens": 8000})) is None
+    assert seat_error(seat(provider="anthropic", model_id=API, max_tokens_per_run=128_000)) is None
+
+
+def test_the_model_factory_reads_only_the_setting_its_seat_s_provider_needs(monkeypatch):
+    from sportspicker_ai import seats as module
+    seen = []
+    monkeypatch.setattr(module, "model_for", lambda s, **kw: seen.append(kw) or "model")
+
+    def no_region():
+        raise AssertionError("a region was read for an anthropic seat")
+    make = module.model_factory(bedrock_region=no_region, anthropic_key=lambda: "sk-test")
+    assert make(seat(provider="anthropic", model_id=API)) == "model" and seen == [{"anthropic_key": "sk-test"}]

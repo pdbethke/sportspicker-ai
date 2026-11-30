@@ -347,7 +347,7 @@ def test_a_throttled_seat_s_stop_still_names_the_other_seats_refusals():
         _run(BedrockClients(bedrock=Bedrock(form_in=True), runtime=Runtime(refusals={HAIKU_45: SLOWED, HAIKU_55: NOT_HERE}),
                      sts=Sts(), quotas=Quotas({US_RPM: 0.0})), sink, answers={})
     said = str(caught.value)
-    assert "support case" in said and "new: " + NOT_ON_ACCOUNT in said
+    assert "support case" in said and "new (bedrock): " + NOT_ON_ACCOUNT in said
 
 
 @pytest.mark.parametrize("given", [
@@ -431,3 +431,57 @@ def test_seats_of_both_providers_build_each_provider_s_clients_once():
     _run(clients_for, sink, answers={})
     assert sorted(clients_for.built) == ["anthropic", "bedrock"]
     assert sink.checks == [("a", "ok"), ("b", "ok"), ("c", "ok")]
+
+
+# Final review fixes.
+def test_a_refused_api_seat_is_not_blamed_on_bedrock():
+    gone = _api_error("NotFoundError", 404, "not_found_error", "model: claude-haiku-5-5")
+    sink = Sink(seats=[SeatState("api", "anthropic", API_HAIKU, True, None)])
+    with pytest.raises(SetupStopped) as caught:
+        _run(_for(anthropic=AnthropicClients(client=_Api(models=[API_HAIKU], refusals={API_HAIKU: gone}))),
+             sink, answers={})
+    said = str(caught.value)
+    assert "Bedrock" not in said and "api (anthropic)" in said and "seat disable api" in said
+
+
+def test_with_no_credit_the_stop_says_it_once_and_blames_no_provider():
+    broke = _api_error("BadRequestError", 400, "invalid_request_error",
+                       "Your credit balance is too low to access the Anthropic API.")
+    sink = Sink(seats=[SeatState("a", "anthropic", API_HAIKU, True, None),
+                       SeatState("b", "anthropic", "claude-sonnet-5-5", True, None)])
+    api = _Api(models=[API_HAIKU], refusals={API_HAIKU: broke, "claude-sonnet-5-5": broke})
+    with pytest.raises(SetupStopped) as caught:
+        _run(_for(anthropic=AnthropicClients(client=api)), sink, answers={})
+    said = str(caught.value)
+    assert said.count(NO_CREDIT) == 1 and "Bedrock" not in said
+
+
+def test_a_held_bedrock_seat_names_the_other_seat_s_own_provider():
+    gone = _api_error("NotFoundError", 404, "not_found_error", "model")
+    clients_for = _for(bedrock=BedrockClients(bedrock=Bedrock(form_in=True), runtime=Runtime(refusals={HAIKU_45: SLOWED}),
+                                              sts=Sts(), quotas=Quotas({US_RPM: 0.0})),
+                       anthropic=AnthropicClients(client=_Api(models=[API_HAIKU], refusals={API_HAIKU: gone})))
+    sink = Sink(seats=[SeatState("h", "bedrock", HAIKU_45, True, None), SeatState("api", "anthropic", API_HAIKU, True, None)])
+    with pytest.raises(SetupStopped) as caught:
+        _run(clients_for, sink, answers={})
+    said = str(caught.value)
+    assert "support case" in said and "api (anthropic)" in said and "Bedrock also" not in said
+
+
+def test_an_api_seat_whose_calls_would_exceed_the_model_s_output_limit_is_refused_before_saving():
+    api = _Api(models=["claude-haiku-4-5"])
+    sink = Sink()
+    with pytest.raises(SetupStopped, match="64000"):
+        _run(_for(anthropic=AnthropicClients(client=api)), sink,
+             {**API_ANSWERS, "model": "claude-haiku-4-5", "max-tokens-per-run": "100000"})
+    assert sink.written == []
+
+
+def test_a_given_provider_that_differs_from_the_seats_in_use_is_refused_not_dropped():
+    from sportspicker_ai.setup import check_provider
+    sink = Sink(seats=[SeatState("h", "bedrock", HAIKU_45, True, "ok")])
+    with pytest.raises(SetupStopped, match="--provider anthropic"):
+        check_provider("anthropic", sink)
+    check_provider("bedrock", sink)
+    check_provider(None, sink)
+    check_provider("anthropic", Sink())

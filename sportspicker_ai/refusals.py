@@ -31,6 +31,7 @@ ANTHROPIC_KEY_REFUSED = "Anthropic: the API key was refused (a new one is at con
 NO_CREDIT = "Anthropic: this account has no credit (console.anthropic.com, Billing)"
 ANTHROPIC_NO_MODEL = "Anthropic: this model is not available to this API key"
 ANTHROPIC_NOT_ALLOWED = "Anthropic: this API key may not use this model or feature"
+TOO_MANY_TOKENS = "Anthropic: a call's max_tokens is over the model's limit; lower the seat's max_tokens option"
 
 #: (error code, a phrase of AWS's message, lowercased) -> ours.
 _CLIENT = (
@@ -53,6 +54,7 @@ class NotSetUp(ValueError):
 _API = (
     ("authentication_error", "", ANTHROPIC_KEY_REFUSED),
     ("invalid_request_error", "credit balance is too low", NO_CREDIT),
+    ("invalid_request_error", "max_tokens:", TOO_MANY_TOKENS),
     ("billing_error", "", NO_CREDIT),
     ("not_found_error", "", ANTHROPIC_NO_MODEL),
     ("permission_error", "", ANTHROPIC_NOT_ALLOWED),

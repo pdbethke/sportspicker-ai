@@ -29,6 +29,7 @@ from typing import Protocol
 from . import access
 from .prices import price_for
 from .refusals import NO_CREDIT, THROTTLED, USE_CASE_FORM, describe
+from .seats import API_OUTPUT_LIMIT
 
 Ask = Callable[[str, str], str]
 Say = Callable[[str], None]
@@ -251,13 +252,14 @@ def seat(provider: str | None, clients_for: ClientsFor, sink: Sink, ask: Ask, sa
         return
     if checked:
         if (stop := _stop_for(clients_for, [p for _, p in checked])) is not None:
-            others = [f"{s.name}: {p.reason}" for s, p in checked if p.reason not in (THROTTLED, USE_CASE_FORM)]
+            others = [f"{s.name} ({s.provider}): {p.reason}" for s, p in checked
+                      if p.reason not in (THROTTLED, USE_CASE_FORM, NO_CREDIT)]
             if others:  # a wait-it-out stop must not hide a seat that needs replacing
-                raise SetupStopped(f"{stop} Bedrock also refused {'; '.join(others)}.")
+                raise SetupStopped(f"{stop} Also refused: {'; '.join(others)}.")
             raise stop
         raise SetupStopped(
-            "Bedrock refused every enabled seat: "
-            + "; ".join(f"{s.name}: {p.reason}" for s, p in checked)
+            "Every enabled seat was refused: "
+            + "; ".join(f"{s.name} ({s.provider}): {p.reason}" for s, p in checked)
             + ". Switch them off (" + ", ".join(f"sportspicker ai seat disable {s.name}" for s, _ in checked)
             + ") and run setup again: it then offers the models this account can call")
     probes = list_models(provider, clients_for, say)
@@ -272,6 +274,11 @@ def seat(provider: str | None, clients_for: ClientsFor, sink: Sink, ask: Ask, sa
     name = ask("seat-name", "Seat name (agents name it)")
     samples = _whole(ask, "samples", "How many times each pick is asked (1-9; the confidence is the share that agree)")
     ceiling = _whole(ask, "max-tokens-per-run", "Most tokens one run may spend")
+    limit = API_OUTPUT_LIMIT.get(model) if provider == "anthropic" else None
+    if limit is not None and ceiling > limit:
+        # Each call is capped at the run's ceiling, which this model cannot write in one call.
+        raise SetupStopped(f"--max-tokens-per-run: at most {limit} for {model} (its most tokens a call); "
+                           f"for a larger run, set the seat with ai seat set --max-tokens")
     sink.set_seat(name, provider, model, samples, ceiling)
     sink.record_check(name, "ok")  # proven by the probe that offered it
     say(f"seat {name}: {model}, asked {samples} times, proven")
@@ -284,6 +291,16 @@ def budget(sink: Sink, ask: Ask, say: Say, club: str) -> None:
     amount = ask("monthly-usd", f"{club}'s monthly AI budget in dollars")
     sink.set_cap(club, amount)
     say(f"{club}: ${amount} a month")
+
+
+def check_provider(given: str | None, sink: Sink) -> None:
+    """Refuse a provider answer setup would otherwise drop unsaid: with seats
+    enabled, setup proves those and asks no provider."""
+    in_use = sorted({s.provider for s in sink.seats() if s.enabled})
+    if given and in_use and given.strip().lower() not in in_use:
+        raise SetupStopped(f"--provider {given}: this install's enabled seats are {', '.join(in_use)}, and setup "
+                           f"proves those; add a {given} seat with ai seat set --provider {given}, or disable "
+                           f"the others first")
 
 
 def _provider(sink: Sink, ask: Ask) -> tuple[str | None, list[str]]:
