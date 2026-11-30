@@ -35,7 +35,7 @@ def test_an_unpriced_model_is_named():
 
 
 def test_the_model_needs_a_region_and_takes_only_the_seat_s_options():
-    with pytest.raises(TypeError):
+    with pytest.raises(ValueError, match="region"):
         model_for(seat())
     # Fake keys: a test must never pick up the machine's real AWS login.
     session = boto3.Session(aws_access_key_id="test", aws_secret_access_key="test",
@@ -45,3 +45,37 @@ def test_the_model_needs_a_region_and_takes_only_the_seat_s_options():
     config = model.get_config()
     assert config["model_id"] == PRICED
     assert config["temperature"] == 0.2 and config["max_tokens"] == 900
+
+
+API = "claude-haiku-5-5"
+
+
+def test_an_api_seat_may_set_only_its_call_ceiling():
+    # Claude 5.x on Anthropic's API rejects sampling parameters with a 400: refuse at save, not at run.
+    with pytest.raises(ValueError, match="temperature"):
+        seat(provider="anthropic", model_id=API, options={"temperature": 0.2})
+    with pytest.raises(ValueError, match="top_p"):
+        seat(provider="anthropic", model_id=API, options={"top_p": 0.9})
+    assert seat(provider="anthropic", model_id=API, options={"max_tokens": 4000}).options == {"max_tokens": 4000}
+
+
+def test_an_id_of_the_other_provider_is_refused_as_unpriced():
+    assert seat_error(seat(provider="anthropic", model_id=API)) is None
+    assert seat_error(seat(provider="anthropic", model_id=PRICED)) == f"no price is known for {PRICED}"
+    assert seat_error(seat(model_id=API)) == f"no price is known for {API}"
+
+
+def test_an_api_seat_s_model_needs_the_key_and_caps_each_call():
+    with pytest.raises(ValueError, match="ANTHROPIC_API_KEY"):
+        model_for(seat(provider="anthropic", model_id=API))
+    model = model_for(seat(provider="anthropic", model_id=API), anthropic_key="sk-test")
+    config = model.get_config()
+    assert config["model_id"] == API and config["max_tokens"] == 20000  # the run's ceiling
+    assert model.client.api_key == "sk-test"
+    capped = model_for(seat(provider="anthropic", model_id=API, options={"max_tokens": 900}), anthropic_key="sk-test")
+    assert capped.get_config()["max_tokens"] == 900
+
+
+def test_an_api_seat_needs_no_region():
+    model = model_for(seat(provider="anthropic", model_id=API), anthropic_key="sk-test", region=None)
+    assert model.get_config()["model_id"] == API

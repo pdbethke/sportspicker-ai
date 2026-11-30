@@ -2,13 +2,13 @@
 [project]
 name = "sportspicker-ai"
 version = "0.1.0"
-description = "SportsPicker's AI: seats, sampled decisions, agents and their tools, on Strands and Amazon Bedrock. No database."
+description = "SportsPicker's AI: seats, sampled decisions, agents and their tools, on Strands, Amazon Bedrock or Anthropic's API. No database."
 readme = "README.md"
 license = { text = "Elastic-2.0" }
 requires-python = ">=3.12"
 # Pinned exactly: Strands releases often, and a run's behaviour (tool loop,
 # structured output) is part of what a seat's record measures.
-dependencies = ["strands-agents==1.68.0", "pydantic>=2"]
+dependencies = ["strands-agents[anthropic]==1.68.0", "pydantic>=2"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-asyncio>=0.23"]
