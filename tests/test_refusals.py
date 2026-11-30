@@ -4,7 +4,7 @@ from botocore.exceptions import (ClientError, LoginRefreshRequired, MissingDepen
                                  NoCredentialsError)
 
 from sportspicker_ai.refusals import (EXPIRED_LOGIN, NEEDS_CRT, NEEDS_PROFILE, NO_CREDENTIALS,
-                                      NO_MODEL_ACCESS, NOT_ON_ACCOUNT, USE_CASE_FORM, describe)
+                                      NO_MODEL_ACCESS, NOT_ON_ACCOUNT, THROTTLED, USE_CASE_FORM, describe)
 
 # AWS's words, as Bedrock answered on 2026-11-29 (the first two measured, the
 # rest from AWS's documented errors). A member's prompt can ride in a
@@ -23,6 +23,8 @@ AWS = {
                     "Invocation of model ID anthropic.claude-haiku-5-5 with on-demand throughput isn't "
                     "supported. Retry your request with the ID or ARN of an inference profile that "
                     "contains this model."),
+    # Measured 2026-11-30: a new account whose Bedrock quotas AWS holds at 0.
+    THROTTLED: ("ThrottlingException", "Too many tokens per day, please wait before trying again."),
 }
 
 
@@ -48,13 +50,13 @@ def test_credential_failures_are_named():
 
 def test_every_message_fits_the_column_it_is_stored_in():
     for message in (USE_CASE_FORM, NOT_ON_ACCOUNT, NO_MODEL_ACCESS, NEEDS_PROFILE, NEEDS_CRT,
-                    EXPIRED_LOGIN, NO_CREDENTIALS):
+                    EXPIRED_LOGIN, NO_CREDENTIALS, THROTTLED):
         assert 0 < len(message) <= 128
 
 
 def test_an_unknown_refusal_is_its_class_name_and_never_aws_text():
-    said = describe(_client_error("ThrottlingException", "Too many requests: <the prompt was here>"))
-    assert said == "ClientError" or said == "ThrottlingException"
+    said = describe(_client_error("ServiceUnavailableException", "Down: <the prompt was here>"))
+    assert said in ("ClientError", "ServiceUnavailableException")
     assert "prompt" not in said
 
 
@@ -66,3 +68,8 @@ def test_a_reworded_refusal_falls_back_rather_than_guessing():
 def test_an_ordinary_exception_is_its_class_name():
     assert describe(ValueError("the prompt")) == "ValueError"
     assert describe(MissingDependencyException(msg="some other extra")) == "MissingDependencyException"
+
+
+def test_any_throttling_is_named_whatever_aws_s_words():
+    # Throttling is known by its code alone; its message varies ("per day" on a per-minute limit).
+    assert describe(_client_error("ThrottlingException", "Rate exceeded: <the prompt was here>")) == THROTTLED

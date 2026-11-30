@@ -7,7 +7,7 @@ from botocore.exceptions import ClientError
 from botocore.stub import Stubber
 
 from sportspicker_ai.access import (UseCaseForm, candidate_models, check_credentials, form_submitted,
-                                    probe, submit_form)
+                                    held_at_zero, probe, submit_form)
 from sportspicker_ai.refusals import NOT_ON_ACCOUNT, USE_CASE_FORM
 
 HAIKU_45 = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
@@ -150,3 +150,45 @@ def test_credentials():
         stub.add_client_error("get_caller_identity", service_error_code="ExpiredToken",
                               service_message="The security token included in the request is expired")
         assert check_credentials(sts) in ("ClientError", "ExpiredToken")
+
+
+def _quota(name, value):
+    return {"ServiceCode": "bedrock", "QuotaCode": "L-" + str(abs(hash(name)) % 10**8), "QuotaName": name,
+            "Value": value, "Adjustable": True}
+
+
+# AWS's quota names, as Service Quotas listed them on 2026-11-30.
+US_RPM = "Cross-region model inference requests per minute for Anthropic Claude Haiku 4.5"
+US_TPM = "Cross-region model inference tokens per minute for Anthropic Claude Haiku 4.5"
+GLOBAL_TPM = "Global cross-region model inference tokens per minute for Anthropic Claude Haiku 4.5"
+OTHER = "Cross-region model inference tokens per minute for Anthropic Claude Haiku 5.5"
+
+
+def _profile_named(pid, name):
+    return {"inferenceProfileName": name, "inferenceProfileId": pid, "status": "ACTIVE", "type": "SYSTEM_DEFINED",
+            "inferenceProfileArn": f"arn:aws:bedrock:us-east-2::inference-profile/{pid}",
+            "models": [{"modelArn": "arn:aws:bedrock:us-east-1::foundation-model/m"}]}
+
+
+def test_held_at_zero_names_the_model_s_per_minute_quotas_that_aws_set_to_0():
+    bedrock, quotas = _client("bedrock"), _client("service-quotas")
+    with Stubber(bedrock) as b, Stubber(quotas) as q:
+        b.add_response("get_inference_profile", _profile_named(HAIKU_45, "US Anthropic Claude Haiku 4.5"),
+                       {"inferenceProfileIdentifier": HAIKU_45})
+        q.add_response("list_service_quotas", {"Quotas": [_quota(US_RPM, 0.0), _quota(OTHER, 0.0)], "NextToken": "p2"},
+                       {"ServiceCode": "bedrock"})
+        q.add_response("list_service_quotas", {"Quotas": [_quota(US_TPM, 0.0), _quota(GLOBAL_TPM, 0.0)]},
+                       {"ServiceCode": "bedrock", "NextToken": "p2"})
+        # Only this model's, only its route (us., not global.), across pages.
+        assert held_at_zero(bedrock, quotas, HAIKU_45) == [US_RPM, US_TPM]
+
+
+def test_a_global_profile_reads_the_global_quotas_and_a_nonzero_quota_is_not_held():
+    bedrock, quotas = _client("bedrock"), _client("service-quotas")
+    pid = "global.anthropic.claude-haiku-4-5-20251001-v1:0"
+    with Stubber(bedrock) as b, Stubber(quotas) as q:
+        b.add_response("get_inference_profile", _profile_named(pid, "Global Anthropic Claude Haiku 4.5"),
+                       {"inferenceProfileIdentifier": pid})
+        q.add_response("list_service_quotas", {"Quotas": [_quota(US_TPM, 0.0), _quota(GLOBAL_TPM, 5000000.0)]},
+                       {"ServiceCode": "bedrock"})
+        assert held_at_zero(bedrock, quotas, pid) == []

@@ -15,6 +15,12 @@ done from the terminal: no console.
   streamed call (probe). Streamed because every run streams: on 2026-11-29 a
   non-streaming call went through without the form while the streamed one,
   rightly, did not.
+- Whether AWS holds the account's per-minute quotas for a model at 0
+  (held_at_zero). A new account's can be, whatever AWS's default (measured
+  2026-11-30: Haiku 4.5 applied 0 against a default of 10,000 requests and
+  5,000,000 tokens a minute), and every call is then throttled. Only AWS
+  Support lifts that: Service Quotas refuses a request at or below the
+  default, and the Support API needs a paid support plan.
 
 Every function takes the boto3 client it needs, so the caller decides whose
 credentials and which region, and a test can stub it.
@@ -123,6 +129,30 @@ def probe(runtime, model_id: str) -> Probe:
         error = exc
     call = usage_from_strands(model_id, usage, started_at=started, ended_at=datetime.now(timezone.utc), error=error)
     return Probe(model_id=model_id, ok=error is None, reason=call.error, usage=call)
+
+
+def _per_minute_quota_names(bedrock, model_id: str) -> set[str]:
+    """Service Quotas' names for a profile's per-minute limits. AWS links a
+    quota to a model only by name: "US Anthropic Claude Haiku 4.5" (a
+    geographic profile) is limited by "Cross-region model inference requests
+    per minute for Anthropic Claude Haiku 4.5", a "Global" one by "Global
+    cross-region ...". A renamed quota just stops matching."""
+    scope, _, model = bedrock.get_inference_profile(inferenceProfileIdentifier=model_id)["inferenceProfileName"].partition(" ")
+    route = "Global cross-region" if scope.lower() == "global" else "Cross-region"
+    return {f"{route} model inference {kind} per minute for {model}" for kind in ("requests", "tokens")}
+
+
+def held_at_zero(bedrock, quotas, model_id: str) -> list[str]:
+    """The model's per-minute quotas this account has at 0, by name, sorted;
+    empty when none is (a throttle is then a passing rate limit)."""
+    wanted, held, token = _per_minute_quota_names(bedrock, model_id), [], None
+    while True:
+        page = quotas.list_service_quotas(ServiceCode="bedrock", **({"NextToken": token} if token else {}))
+        held += [q["QuotaName"] for q in page.get("Quotas", []) if q["QuotaName"] in wanted and q["Value"] == 0]
+        token = page.get("NextToken")
+        if not token:
+            break
+    return sorted(held)
 
 
 def check_credentials(sts) -> str | None:

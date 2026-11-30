@@ -22,7 +22,7 @@ from typing import Protocol
 
 from . import access
 from .prices import price_for
-from .refusals import USE_CASE_FORM
+from .refusals import THROTTLED, USE_CASE_FORM
 
 Ask = Callable[[str, str], str]
 Say = Callable[[str], None]
@@ -61,6 +61,7 @@ class Clients:
     bedrock: object   # boto3 "bedrock": the use case form, the inference profiles
     runtime: object   # boto3 "bedrock-runtime": the probes
     sts: object       # boto3 "sts": the credentials
+    quotas: object    # boto3 "service-quotas": whether AWS holds a model's quotas at 0
 
 
 @dataclass(frozen=True)
@@ -154,12 +155,28 @@ def _whole(ask: Ask, key: str, question: str) -> int:
         raise SetupStopped(f"{key}: a whole number, not {value!r}") from None
 
 
-def _stop_for(probes: list[access.Probe]) -> SetupStopped:
+#: Where an account owner opens an AWS Support case (Basic support, free).
+SUPPORT_CASE_URL = "https://support.console.aws.amazon.com/support/home#/case/create"
+
+
+def _stop_for(clients: Clients, probes: list[access.Probe]) -> SetupStopped | None:
+    """Why no model answered, when it is something to wait out rather than a
+    model this account cannot have; None otherwise."""
     if probes and all(p.reason == USE_CASE_FORM for p in probes):
         return SetupStopped("Bedrock has not let this account's calls through yet; after submitting the "
                             "use case form it can take 15 minutes. Run setup again then.")
-    return SetupStopped("this AWS account can call none of the priced Claude models in this region "
-                        "(each refusal is listed above)")
+    throttled = [p.model_id for p in probes if p.reason == THROTTLED]
+    if not throttled:
+        return None
+    held = sorted({n for m in throttled for n in access.held_at_zero(clients.bedrock, clients.quotas, m)})
+    if held:
+        return SetupStopped(
+            f"AWS holds this account's Bedrock quotas at 0 ({'; '.join(held)}), so every call is throttled. "
+            f"AWS's API cannot raise them: open a free support case of type Account and billing at "
+            f"{SUPPORT_CASE_URL} asking AWS to verify the account and apply Bedrock's default quotas, "
+            f"then run setup again.")
+    return SetupStopped(f"Bedrock throttled {', '.join(throttled)}: its per-minute limit was reached. "
+                        f"Run setup again in a minute.")
 
 
 def seat(clients: Clients, sink: Sink, ask: Ask, say: Say) -> None:
@@ -168,8 +185,8 @@ def seat(clients: Clients, sink: Sink, ask: Ask, say: Say) -> None:
     if any(p.ok for _, p in checked):
         return
     if checked:
-        if all(p.reason == USE_CASE_FORM for _, p in checked):
-            raise _stop_for([p for _, p in checked])
+        if (stop := _stop_for(clients, [p for _, p in checked])) is not None:
+            raise stop
         raise SetupStopped(
             "Bedrock refused every enabled seat: "
             + "; ".join(f"{s.name}: {p.reason}" for s, p in checked)
@@ -178,7 +195,9 @@ def seat(clients: Clients, sink: Sink, ask: Ask, say: Say) -> None:
     probes = list_models(clients, say)
     working = [p.model_id for p in probes if p.ok]
     if not working:
-        raise _stop_for(probes)
+        raise _stop_for(clients, probes) or SetupStopped(
+            "this AWS account can call none of the priced Claude models in this region "
+            "(each refusal is listed above)")
     model = ask("model", "Model for the seat (one that works, above)")
     if model not in working:
         raise SetupStopped(f"{model} is not one this account can call: {', '.join(working)}")

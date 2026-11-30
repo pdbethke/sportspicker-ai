@@ -21,7 +21,7 @@ same process.
 | `decide.py` | A closed choice asked `samples` times; the answer is the most common, the confidence the share that agreed. |
 | `usage.py` | Tokens and cost per call. An unknown price is `None`, never 0. |
 | `refusals.py` | A failure in our own words: the refusals a first install meets get a fixed sentence; anything else stays its class name. A provider's message is never kept. |
-| `access.py` | What an AWS account needs before it can run an agent, checked and done from the terminal: credentials, Anthropic's use case form, which models this account can call (one tiny streamed call each). |
+| `access.py` | What an AWS account needs before it can run an agent, checked and done from the terminal: credentials, Anthropic's use case form, which models this account can call (one tiny streamed call each), and whether AWS holds a model's quotas at 0 (only AWS Support lifts that). |
 | `setup.py` | From a fresh install to a proven seat in one re-runnable flow: credentials, the use case form, a seat from the models that work, its proof, the club's budget. Asks for every answer; the database is behind a small `Sink`. |
 | `hosts.py` | Which outside sources a run may reach: https, an approved host, public addresses only. |
 | `tools.py` | SportsPicker's tools as the model sees them. Write tools are never given to the model; the job runner calls them. |
