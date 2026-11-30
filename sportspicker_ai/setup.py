@@ -56,6 +56,16 @@ def answers_only(given: dict) -> Ask:
     return ask
 
 
+def check_given(given: dict) -> None:
+    """Refuse answers that cannot go together, rather than drop one unsaid.
+    --other-industry is AWS's field for an industry of Other, so it comes
+    with --industry Other (an industry still to be asked may not be Other)."""
+    other = given.get("other-industry")
+    if other is not None and str(other).strip() and str(given.get("industry") or "").strip().lower() != "other":
+        raise SetupStopped("--other-industry is only for an industry of Other: give --industry Other with it, "
+                           "or leave it out")
+
+
 @dataclass(frozen=True)
 class Clients:
     bedrock: object   # boto3 "bedrock": the use case form, the inference profiles
@@ -201,6 +211,9 @@ def seat(clients: Clients, sink: Sink, ask: Ask, say: Say) -> None:
         return
     if checked:
         if (stop := _stop_for(clients, [p for _, p in checked])) is not None:
+            others = [f"{s.name}: {p.reason}" for s, p in checked if p.reason not in (THROTTLED, USE_CASE_FORM)]
+            if others:  # a wait-it-out stop must not hide a seat that needs replacing
+                raise SetupStopped(f"{stop} Bedrock also refused {'; '.join(others)}.")
             raise stop
         raise SetupStopped(
             "Bedrock refused every enabled seat: "

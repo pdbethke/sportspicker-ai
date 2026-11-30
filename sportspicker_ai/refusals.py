@@ -48,7 +48,8 @@ def describe(exc: BaseException) -> str:
         error = response.get("Error") or {}
         code, message = str(error.get("Code", "")), str(error.get("Message", "")).lower()
         for want_code, phrase, ours in _CLIENT:
-            if code == want_code and phrase in message:
+            # Case-blind: an error mid-stream arrives as an event typed "throttlingException".
+            if code.lower() == want_code.lower() and phrase in message:
                 return ours
     names = _classes(exc)
     if "MissingDependencyException" in names and "botocore[crt]" in str(exc):

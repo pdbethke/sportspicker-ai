@@ -5,7 +5,8 @@ import pytest
 from botocore.exceptions import ClientError
 
 from sportspicker_ai.refusals import NOT_ON_ACCOUNT, THROTTLED, USE_CASE_FORM
-from sportspicker_ai.setup import Clients, SeatState, SetupStopped, check_seats, list_models, setup
+from sportspicker_ai.setup import (Clients, SeatState, SetupStopped, check_given, check_seats, list_models,
+                                   setup)
 
 HAIKU_45 = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
 HAIKU_55 = "global.anthropic.claude-haiku-5-5"
@@ -318,3 +319,31 @@ def test_two_throttled_models_list_the_quotas_once():
 def test_a_throttle_is_not_blamed_on_a_model():
     # describe() names every ThrottlingException, including Service Quotas' or STS's own.
     assert "model" not in THROTTLED
+
+
+def test_a_throttled_seat_s_stop_still_names_the_other_seats_refusals():
+    sink = Sink(seats=[SeatState("haiku", HAIKU_45, True, None), SeatState("new", HAIKU_55, True, None)])
+    with pytest.raises(SetupStopped) as caught:
+        _run(Clients(bedrock=Bedrock(form_in=True), runtime=Runtime(refusals={HAIKU_45: SLOWED, HAIKU_55: NOT_HERE}),
+                     sts=Sts(), quotas=Quotas({US_RPM: 0.0})), sink, answers={})
+    said = str(caught.value)
+    assert "support case" in said and "new: " + NOT_ON_ACCOUNT in said
+
+
+@pytest.mark.parametrize("given", [
+    {"industry": "Entertainment", "other-industry": "Sports"},
+    {"other-industry": "Sports"},  # an industry still to be asked may not be Other
+])
+def test_an_other_industry_without_an_industry_of_other_is_refused_not_dropped(given):
+    with pytest.raises(SetupStopped, match="--other-industry"):
+        check_given(given)
+
+
+@pytest.mark.parametrize("given", [
+    {"industry": "Other", "other-industry": "Sports"},
+    {"industry": "Entertainment", "other-industry": ""},
+    {"industry": "Entertainment", "other-industry": None},
+    {},
+])
+def test_answers_that_fit_together_pass(given):
+    check_given(given)

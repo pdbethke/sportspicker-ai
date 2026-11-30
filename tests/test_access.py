@@ -214,3 +214,10 @@ def test_an_industry_of_other_needs_its_name():
     with pytest.raises(ValueError, match="other_industry"):
         _form(industry="Other", other_industry=" ")
     assert json.loads(_form(industry="Other", other_industry="Sports").form_data())["otherIndustryOption"] == "Sports"
+
+
+def test_answers_are_trimmed_and_the_scheme_may_be_any_case():
+    data = json.loads(_form(company_website=" HTTPS://example.org ", company_name=" Example Picks\n").form_data())
+    assert (data["companyWebsite"], data["companyName"]) == ("HTTPS://example.org", "Example Picks")
+    with pytest.raises(ValueError, match="company_website"):
+        _form(company_website="https://   ")

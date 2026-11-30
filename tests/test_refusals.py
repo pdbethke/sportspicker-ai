@@ -73,3 +73,11 @@ def test_an_ordinary_exception_is_its_class_name():
 def test_any_throttling_is_named_whatever_aws_s_words():
     # Throttling is known by its code alone; its message varies ("per day" on a per-minute limit).
     assert describe(_client_error("ThrottlingException", "Rate exceeded: <the prompt was here>")) == THROTTLED
+
+
+def test_a_throttle_mid_stream_is_named_though_its_code_is_lower_camel_case():
+    # A ConverseStream error after the stream opens arrives as an event whose
+    # exception type is lower camel case ("throttlingException").
+    from botocore.exceptions import EventStreamError
+    exc = EventStreamError({"Error": {"Code": "throttlingException", "Message": "Too many tokens"}}, "ConverseStream")
+    assert describe(exc) == THROTTLED

@@ -52,6 +52,9 @@ class UseCaseForm:
     use_cases: str
 
     def __post_init__(self):
+        for name in ("company_name", "company_website", "industry", "other_industry", "use_cases"):
+            if isinstance(value := getattr(self, name), str):
+                object.__setattr__(self, name, value.strip())  # a pasted answer's stray spaces are not sent
         for name, limit, required in (("company_name", 128, True), ("company_website", 128, True),
                                       ("industry", 128, True), ("other_industry", 128, False),
                                       ("use_cases", 8192, True)):
@@ -60,7 +63,7 @@ class UseCaseForm:
                 raise ValueError(f"{name}: required")
             if len(value) > limit:
                 raise ValueError(f"{name}: at most {limit} characters, not {len(value)}")
-        if not self.company_website.startswith("https://") or len(self.company_website) <= len("https://"):
+        if not self.company_website.lower().startswith("https://") or not self.company_website[8:].strip():
             raise ValueError(f"company_website: a web address starting https://, not {self.company_website!r}")
         if self.industry.strip().lower() == "other" and not self.other_industry.strip():
             raise ValueError("other_industry: required when the industry is Other")
