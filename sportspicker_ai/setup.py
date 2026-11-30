@@ -1,9 +1,15 @@
 # SPDX-License-Identifier: Elastic-2.0
 """
-From a fresh install to a seat Bedrock has answered, in one re-runnable flow.
+From a fresh install to a seat its provider has answered, in one re-runnable flow.
 
-    credentials -> use case form -> a seat (from the models this account can
-    call) -> proven -> the club's budget
+    provider -> credentials -> (Bedrock: use case form) -> a seat (from the
+    models this account can call) -> proven -> the club's budget
+
+The provider is the operator's answer (no default), asked only when no seat
+is enabled; an existing seat already says its own. Anthropic's API needs only
+its key. Clients are built through `clients_for(provider)`, called only for
+the providers in use, so an install with only API seats never needs AWS
+credentials.
 
 Each step looks first and does only what is missing, so running it again
 resumes where it stopped and, once everything is done, asks nothing and sends
@@ -22,7 +28,7 @@ from typing import Protocol
 
 from . import access
 from .prices import price_for
-from .refusals import THROTTLED, USE_CASE_FORM, describe
+from .refusals import NO_CREDIT, THROTTLED, USE_CASE_FORM, describe
 
 Ask = Callable[[str, str], str]
 Say = Callable[[str], None]
@@ -67,7 +73,7 @@ def check_given(given: dict) -> None:
 
 
 @dataclass(frozen=True)
-class Clients:
+class BedrockClients:
     bedrock: object   # boto3 "bedrock": the use case form, the inference profiles
     runtime: object   # boto3 "bedrock-runtime": the probes
     sts: object       # boto3 "sts": the credentials
@@ -75,8 +81,18 @@ class Clients:
 
 
 @dataclass(frozen=True)
+class AnthropicClients:
+    client: object    # anthropic.Anthropic: the key check, the models, the probes
+
+
+ClientsFor = Callable[[str], "BedrockClients | AnthropicClients"]
+PROVIDERS = ("bedrock", "anthropic")
+
+
+@dataclass(frozen=True)
 class SeatState:
     name: str
+    provider: str
     model_id: str
     enabled: bool
     check_result: str | None
@@ -84,7 +100,7 @@ class SeatState:
 
 class Sink(Protocol):
     def seats(self) -> list[SeatState]: ...
-    def set_seat(self, name: str, model_id: str, samples: int, max_tokens_per_run: int) -> None: ...
+    def set_seat(self, name: str, provider: str, model_id: str, samples: int, max_tokens_per_run: int) -> None: ...
     def record_check(self, name: str, result: str) -> None: ...
     def has_cap(self, club: str) -> bool: ...
     def set_cap(self, club: str, monthly_usd: str) -> None: ...
@@ -110,13 +126,18 @@ def _line(probe: access.Probe) -> str:
     return f"  {probe.model_id} ({_price(probe.provider, probe.model_id)}): {status}; this check cost ${probe.usage.cost_usd}"
 
 
-def credentials(clients: Clients, say: Say) -> None:
+def credentials(provider: str, clients, say: Say) -> None:
+    if provider == "anthropic":
+        if (wrong := access.check_anthropic_key(clients.client)) is not None:
+            raise SetupStopped(wrong)
+        say("Anthropic API key: ok")
+        return
     if (wrong := access.check_credentials(clients.sts)) is not None:
         raise SetupStopped(wrong)
     say("AWS credentials: ok")
 
 
-def form(clients: Clients, ask: Ask, say: Say) -> None:
+def form(clients: BedrockClients, ask: Ask, say: Say) -> None:
     """Send Anthropic's use case form if this account has not."""
     if access.form_submitted(clients.bedrock):
         say("Anthropic's use case form: already submitted")
@@ -142,20 +163,32 @@ def form(clients: Clients, ask: Ask, say: Say) -> None:
     say("Anthropic's use case form: sent (Bedrock can take 15 minutes to let calls through)")
 
 
-def list_models(clients: Clients, say: Say) -> list[access.Probe]:
-    """Probe each priced Claude profile in the region and show the outcome."""
-    probes = [access.probe(clients.runtime, m) for m in access.candidate_models(clients.bedrock)]
-    say("Models in this region:" if probes else "No priced Claude model in this region")
+def _probe(provider: str, clients, model_id: str) -> access.Probe:
+    if provider == "anthropic":
+        return access.anthropic_probe(clients.client, model_id)
+    return access.probe(clients.runtime, model_id)
+
+
+def list_models(provider: str, clients_for: ClientsFor, say: Say) -> list[access.Probe]:
+    """Probe each priced Claude model this account may use and show the outcome."""
+    clients = clients_for(provider)
+    ids = (access.anthropic_models(clients.client) if provider == "anthropic"
+           else access.candidate_models(clients.bedrock))
+    probes = [_probe(provider, clients, m) for m in ids]
+    say("Models:" if probes else "No priced Claude model is available")
     for p in probes:
         say(_line(p))
     return probes
 
 
-def check_seats(clients: Clients, sink: Sink, say: Say) -> list[tuple[SeatState, access.Probe]]:
-    """Probe each enabled seat's model and keep the outcome on the seat."""
-    done = []
+def check_seats(clients_for: ClientsFor, sink: Sink, say: Say) -> list[tuple[SeatState, access.Probe]]:
+    """Probe each enabled seat's model and keep the outcome on the seat. Each
+    provider's clients are built once, and only for a provider in use."""
+    built, done = {}, []
     for seat in (s for s in sink.seats() if s.enabled):
-        p = access.probe(clients.runtime, seat.model_id)
+        if seat.provider not in built:
+            built[seat.provider] = clients_for(seat.provider)
+        p = _probe(seat.provider, built[seat.provider], seat.model_id)
         sink.record_check(seat.name, "ok" if p.ok else p.reason)
         say(f"seat {seat.name}:" + _line(p)[1:])
         done.append((seat, p))
@@ -174,15 +207,22 @@ def _whole(ask: Ask, key: str, question: str) -> int:
 SUPPORT_CASE_URL = "https://support.console.aws.amazon.com/support/home#/case/create"
 
 
-def _stop_for(clients: Clients, probes: list[access.Probe]) -> SetupStopped | None:
-    """Why no model answered, when it is something to wait out rather than a
-    model this account cannot have; None otherwise."""
+def _stop_for(clients_for: ClientsFor, probes: list[access.Probe]) -> SetupStopped | None:
+    """Why no model answered, when it is something to wait out or fix outside
+    setup rather than a model this account cannot have; None otherwise."""
     if probes and all(p.reason == USE_CASE_FORM for p in probes):
         return SetupStopped("Bedrock has not let this account's calls through yet; after submitting the "
                             "use case form it can take 15 minutes. Run setup again then.")
-    throttled = [p.model_id for p in probes if p.reason == THROTTLED]
+    if probes and all(p.reason == NO_CREDIT for p in probes):
+        return SetupStopped(f"{NO_CREDIT}. Add credit there, then run setup again.")
+    throttled = [p.model_id for p in probes if p.reason == THROTTLED and p.provider == "bedrock"]
     if not throttled:
+        api = [p.model_id for p in probes if p.reason == THROTTLED]
+        if api:
+            return SetupStopped(f"Anthropic's API throttled {', '.join(api)}: a rate limit was reached. "
+                                f"Run setup again in a minute.")
         return None
+    clients = clients_for("bedrock")
     case = (f"open a free support case of type Account and billing at {SUPPORT_CASE_URL} asking AWS to "
             f"verify the account and apply Bedrock's default quotas, then run setup again")
     try:
@@ -204,13 +244,13 @@ def _stop_for(clients: Clients, probes: list[access.Probe]) -> SetupStopped | No
                         f"Run setup again in a minute.")
 
 
-def seat(clients: Clients, sink: Sink, ask: Ask, say: Say) -> None:
-    """Prove the enabled seats; with none, offer the models that work and set one."""
-    checked = check_seats(clients, sink, say)
+def seat(provider: str | None, clients_for: ClientsFor, sink: Sink, ask: Ask, say: Say) -> None:
+    """Prove the enabled seats; with none, offer the provider's models that work and set one."""
+    checked = check_seats(clients_for, sink, say)
     if any(p.ok for _, p in checked):
         return
     if checked:
-        if (stop := _stop_for(clients, [p for _, p in checked])) is not None:
+        if (stop := _stop_for(clients_for, [p for _, p in checked])) is not None:
             others = [f"{s.name}: {p.reason}" for s, p in checked if p.reason not in (THROTTLED, USE_CASE_FORM)]
             if others:  # a wait-it-out stop must not hide a seat that needs replacing
                 raise SetupStopped(f"{stop} Bedrock also refused {'; '.join(others)}.")
@@ -220,11 +260,11 @@ def seat(clients: Clients, sink: Sink, ask: Ask, say: Say) -> None:
             + "; ".join(f"{s.name}: {p.reason}" for s, p in checked)
             + ". Switch them off (" + ", ".join(f"sportspicker ai seat disable {s.name}" for s, _ in checked)
             + ") and run setup again: it then offers the models this account can call")
-    probes = list_models(clients, say)
+    probes = list_models(provider, clients_for, say)
     working = [p.model_id for p in probes if p.ok]
     if not working:
-        raise _stop_for(clients, probes) or SetupStopped(
-            "this AWS account can call none of the priced Claude models in this region "
+        raise _stop_for(clients_for, probes) or SetupStopped(
+            "this account can call none of the priced Claude models "
             "(each refusal is listed above)")
     model = ask("model", "Model for the seat (one that works, above)")
     if model not in working:
@@ -232,7 +272,7 @@ def seat(clients: Clients, sink: Sink, ask: Ask, say: Say) -> None:
     name = ask("seat-name", "Seat name (agents name it)")
     samples = _whole(ask, "samples", "How many times each pick is asked (1-9; the confidence is the share that agree)")
     ceiling = _whole(ask, "max-tokens-per-run", "Most tokens one run may spend")
-    sink.set_seat(name, model, samples, ceiling)
+    sink.set_seat(name, provider, model, samples, ceiling)
     sink.record_check(name, "ok")  # proven by the probe that offered it
     say(f"seat {name}: {model}, asked {samples} times, proven")
 
@@ -246,9 +286,37 @@ def budget(sink: Sink, ask: Ask, say: Say, club: str) -> None:
     say(f"{club}: ${amount} a month")
 
 
-def setup(clients: Clients, sink: Sink, ask: Ask, say: Say, *, club: str | None) -> None:
-    credentials(clients, say)
-    form(clients, ask, say)
-    seat(clients, sink, ask, say)
+def _provider(sink: Sink, ask: Ask) -> tuple[str | None, list[str]]:
+    """The provider to set a seat on (None when a seat is enabled already),
+    and the providers whose credentials to check."""
+    in_use = sorted({s.provider for s in sink.seats() if s.enabled})
+    if in_use:
+        return None, in_use
+    chosen = ask("provider", "Provider: anthropic (an API key from console.anthropic.com) or bedrock "
+                             "(an AWS account cleared for Bedrock)").strip().lower()
+    if chosen not in PROVIDERS:
+        raise SetupStopped(f"--provider: bedrock or anthropic, not {chosen!r}")
+    return chosen, [chosen]
+
+
+def _once(clients_for: ClientsFor) -> ClientsFor:
+    """Each provider's clients built at most once in a pass."""
+    built: dict[str, object] = {}
+
+    def get(provider: str):
+        if provider not in built:
+            built[provider] = clients_for(provider)
+        return built[provider]
+    return get
+
+
+def setup(clients_for: ClientsFor, sink: Sink, ask: Ask, say: Say, *, club: str | None) -> None:
+    clients_for = _once(clients_for)
+    provider, providers = _provider(sink, ask)
+    for p in providers:
+        credentials(p, clients_for(p), say)
+        if p == "bedrock":
+            form(clients_for(p), ask, say)
+    seat(provider, clients_for, sink, ask, say)
     if club is not None:
         budget(sink, ask, say, club)

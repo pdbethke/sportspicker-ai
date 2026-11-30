@@ -4,9 +4,11 @@ import json
 import pytest
 from botocore.exceptions import ClientError
 
-from sportspicker_ai.refusals import NOT_ON_ACCOUNT, THROTTLED, USE_CASE_FORM
-from sportspicker_ai.setup import (Clients, SeatState, SetupStopped, check_given, check_seats, list_models,
-                                   setup)
+from sportspicker_ai.refusals import ANTHROPIC_KEY_REFUSED, NO_CREDIT, NOT_ON_ACCOUNT, THROTTLED, USE_CASE_FORM
+from sportspicker_ai.setup import (AnthropicClients, BedrockClients, SeatState, SetupStopped, check_given,
+                                   check_seats, list_models, setup)
+
+from .test_access import _Api, _api_error
 
 HAIKU_45 = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
 HAIKU_55 = "global.anthropic.claude-haiku-5-5"
@@ -88,14 +90,15 @@ class Sink:
     def seats(self):
         return list(self.seat_rows.values())
 
-    def set_seat(self, name, model_id, samples, max_tokens_per_run):
-        self.written.append(("seat", name, model_id, samples, max_tokens_per_run))
-        self.seat_rows[name] = SeatState(name=name, model_id=model_id, enabled=True, check_result=None)
+    def set_seat(self, name, provider, model_id, samples, max_tokens_per_run):
+        self.written.append(("seat", name, provider, model_id, samples, max_tokens_per_run))
+        self.seat_rows[name] = SeatState(name=name, provider=provider, model_id=model_id, enabled=True,
+                                         check_result=None)
 
     def record_check(self, name, result):
         self.checks.append((name, result))
         s = self.seat_rows[name]
-        self.seat_rows[name] = SeatState(s.name, s.model_id, s.enabled, result)
+        self.seat_rows[name] = SeatState(s.name, s.provider, s.model_id, s.enabled, result)
 
     def has_cap(self, club):
         return club in self.caps
@@ -105,7 +108,7 @@ class Sink:
         self.caps.add(club)
 
 
-ANSWERS = {"company-name": "Example Picks", "company-website": "https://example.org",
+ANSWERS = {"provider": "bedrock", "company-name": "Example Picks", "company-website": "https://example.org",
            "intended-users": "external", "industry": "Entertainment", "other-industry": "",
            "use-cases": "AI members that pick games in a pick'em club.", "confirm": "yes",
            "model": HAIKU_45, "seat-name": "haiku", "samples": "3", "max-tokens-per-run": "20000",
@@ -124,21 +127,33 @@ def _asker(answers):
     return ask
 
 
+def _for(**by_provider):
+    """clients_for: the clients of each provider given; any other provider is a test failure."""
+    built = []
+
+    def clients_for(provider):
+        built.append(provider)
+        return by_provider[provider]
+    clients_for.built = built
+    return clients_for
+
+
 def _run(clients, sink, answers=ANSWERS, club="demo"):
     said = []
     ask = _asker(answers)
-    setup(clients, sink, ask, said.append, club=club)
+    clients_for = clients if callable(clients) else _for(bedrock=clients)
+    setup(clients_for, sink, ask, said.append, club=club)
     return said, ask.asked
 
 
 def test_a_fresh_account_and_install_end_ready():
     bedrock, runtime = Bedrock(), Runtime(refusals={HAIKU_55: NOT_HERE})
     sink = Sink()
-    said, asked = _run(Clients(bedrock=bedrock, runtime=runtime, sts=Sts(), quotas=Quotas()), sink)
+    said, asked = _run(BedrockClients(bedrock=bedrock, runtime=runtime, sts=Sts(), quotas=Quotas()), sink)
     assert bedrock.sent == [{"companyName": "Example Picks", "companyWebsite": "https://example.org",
                              "intendedUsers": "1", "industryOption": "Entertainment", "otherIndustryOption": "",
                              "useCases": "AI members that pick games in a pick'em club."}]
-    assert ("seat", "haiku", HAIKU_45, 3, 20000) in sink.written and ("cap", "demo", "5") in sink.written
+    assert ("seat", "haiku", "bedrock", HAIKU_45, 3, 20000) in sink.written and ("cap", "demo", "5") in sink.written
     assert sink.checks == [("haiku", "ok")]
     text = "\n".join(said)
     assert NOT_ON_ACCOUNT in text  # the refused model is shown, with why
@@ -149,14 +164,14 @@ def test_a_fresh_account_and_install_end_ready():
 def test_the_form_is_not_sent_without_a_typed_yes():
     bedrock = Bedrock()
     with pytest.raises(SetupStopped, match="not sent"):
-        _run(Clients(bedrock=bedrock, runtime=Runtime(), sts=Sts(), quotas=Quotas()), Sink(), {**ANSWERS, "confirm": "y"})
+        _run(BedrockClients(bedrock=bedrock, runtime=Runtime(), sts=Sts(), quotas=Quotas()), Sink(), {**ANSWERS, "confirm": "y"})
     assert bedrock.sent == []
 
 
 def test_a_rerun_after_it_is_done_sends_nothing_and_asks_nothing():
     bedrock, runtime = Bedrock(form_in=True), Runtime()
-    sink = Sink(seats=[SeatState("haiku", HAIKU_45, True, "ok")], caps={"demo"})
-    said, asked = _run(Clients(bedrock=bedrock, runtime=runtime, sts=Sts(), quotas=Quotas()), sink, answers={})
+    sink = Sink(seats=[SeatState("haiku", "bedrock", HAIKU_45, True, "ok")], caps={"demo"})
+    said, asked = _run(BedrockClients(bedrock=bedrock, runtime=runtime, sts=Sts(), quotas=Quotas()), sink, answers={})
     assert asked == [] and bedrock.sent == [] and sink.written == []
     assert runtime.asked == [HAIKU_45] and sink.checks == [("haiku", "ok")]  # re-proven, cheaply
 
@@ -165,56 +180,61 @@ def test_just_after_the_form_access_may_lag_and_setup_says_come_back():
     runtime = Runtime(refusals={HAIKU_45: NOT_SUBMITTED, HAIKU_55: NOT_SUBMITTED})
     sink = Sink()
     with pytest.raises(SetupStopped, match="15 minutes"):
-        _run(Clients(bedrock=Bedrock(), runtime=runtime, sts=Sts(), quotas=Quotas()), sink)
+        _run(BedrockClients(bedrock=Bedrock(), runtime=runtime, sts=Sts(), quotas=Quotas()), sink)
     assert sink.written == [] and sink.checks == []
 
 
 def test_an_existing_seat_bedrock_refuses_is_recorded_and_stops():
-    sink = Sink(seats=[SeatState("haiku", HAIKU_55, True, None)])
+    sink = Sink(seats=[SeatState("haiku", "bedrock", HAIKU_55, True, None)])
     with pytest.raises(SetupStopped, match="haiku"):
-        _run(Clients(bedrock=Bedrock(form_in=True), runtime=Runtime(refusals={HAIKU_55: NOT_HERE}), sts=Sts(), quotas=Quotas()),
+        _run(BedrockClients(bedrock=Bedrock(form_in=True), runtime=Runtime(refusals={HAIKU_55: NOT_HERE}), sts=Sts(), quotas=Quotas()),
              sink, answers={})
     assert sink.checks == [("haiku", NOT_ON_ACCOUNT)]
 
 
 def test_a_model_not_offered_is_refused():
     with pytest.raises(SetupStopped, match="not one this account can call"):
-        _run(Clients(bedrock=Bedrock(form_in=True), runtime=Runtime(refusals={HAIKU_55: NOT_HERE}), sts=Sts(), quotas=Quotas()),
+        _run(BedrockClients(bedrock=Bedrock(form_in=True), runtime=Runtime(refusals={HAIKU_55: NOT_HERE}), sts=Sts(), quotas=Quotas()),
              Sink(), {**ANSWERS, "model": HAIKU_55})
 
 
-def test_bad_credentials_stop_before_anything_is_asked():
+def test_bad_credentials_stop_before_anything_but_the_provider_is_asked():
     from botocore.exceptions import LoginRefreshRequired
+    ask = _asker({"provider": "bedrock"})
     with pytest.raises(SetupStopped, match="aws login"):
-        _run(Clients(bedrock=Bedrock(), runtime=Runtime(), sts=Sts(error=LoginRefreshRequired()), quotas=Quotas()), Sink(), {})
+        setup(_for(bedrock=BedrockClients(bedrock=Bedrock(), runtime=Runtime(), sts=Sts(error=LoginRefreshRequired()),
+                                          quotas=Quotas())), Sink(), ask, lambda s: None, club="demo")
+    assert ask.asked == ["provider"]  # whose credentials depends on it
 
 
 def test_a_missing_answer_with_no_prompt_names_itself_and_sends_nothing():
     bedrock = Bedrock()
     answers = {k: v for k, v in ANSWERS.items() if k != "company-website"}
     with pytest.raises(SetupStopped, match="--company-website"):
-        _run(Clients(bedrock=bedrock, runtime=Runtime(), sts=Sts(), quotas=Quotas()), Sink(), answers)
+        _run(BedrockClients(bedrock=bedrock, runtime=Runtime(), sts=Sts(), quotas=Quotas()), Sink(), answers)
     assert bedrock.sent == []
 
 
 def test_a_bad_number_is_refused_naming_it():
     with pytest.raises(SetupStopped, match="samples"):
-        _run(Clients(bedrock=Bedrock(form_in=True), runtime=Runtime(), sts=Sts(), quotas=Quotas()), Sink(), {**ANSWERS, "samples": "three"})
+        _run(BedrockClients(bedrock=Bedrock(form_in=True), runtime=Runtime(), sts=Sts(), quotas=Quotas()), Sink(), {**ANSWERS, "samples": "three"})
 
 
 def test_without_a_club_no_budget_is_asked():
     sink = Sink()
-    said, asked = _run(Clients(bedrock=Bedrock(form_in=True), runtime=Runtime(), sts=Sts(), quotas=Quotas()), sink, club=None)
+    said, asked = _run(BedrockClients(bedrock=Bedrock(form_in=True), runtime=Runtime(), sts=Sts(), quotas=Quotas()), sink, club=None)
     assert "monthly-usd" not in asked and not any(w[0] == "cap" for w in sink.written)
 
 
 def test_list_models_probes_each_candidate_and_check_seats_records_each():
     runtime = Runtime(refusals={HAIKU_55: NOT_HERE})
-    probes = list_models(Clients(bedrock=Bedrock(), runtime=runtime, sts=Sts(), quotas=Quotas()), lambda s: None)
+    probes = list_models("bedrock", _for(bedrock=BedrockClients(bedrock=Bedrock(), runtime=runtime, sts=Sts(), quotas=Quotas())),
+                         lambda s: None)
     assert {(p.model_id, p.ok) for p in probes} == {(HAIKU_45, True), (HAIKU_55, False)}
-    sink = Sink(seats=[SeatState("a", HAIKU_45, True, None), SeatState("b", HAIKU_55, True, None),
-                       SeatState("off", HAIKU_45, False, None)])
-    check_seats(Clients(bedrock=Bedrock(), runtime=runtime, sts=Sts(), quotas=Quotas()), sink, lambda s: None)
+    sink = Sink(seats=[SeatState("a", "bedrock", HAIKU_45, True, None), SeatState("b", "bedrock", HAIKU_55, True, None),
+                       SeatState("off", "bedrock", HAIKU_45, False, None)])
+    check_seats(_for(bedrock=BedrockClients(bedrock=Bedrock(), runtime=runtime, sts=Sts(), quotas=Quotas())), sink,
+                lambda s: None)
     assert sink.checks == [("a", "ok"), ("b", NOT_ON_ACCOUNT)]
 
 
@@ -231,15 +251,15 @@ def test_an_asker_can_say_which_answer_is_missing():
 
 
 def test_an_existing_seat_refused_just_after_the_form_says_come_back():
-    sink = Sink(seats=[SeatState("haiku", HAIKU_45, True, None)])
+    sink = Sink(seats=[SeatState("haiku", "bedrock", HAIKU_45, True, None)])
     with pytest.raises(SetupStopped, match="15 minutes"):
-        _run(Clients(bedrock=Bedrock(), runtime=Runtime(refusals={HAIKU_45: NOT_SUBMITTED}), sts=Sts(), quotas=Quotas()), sink)
+        _run(BedrockClients(bedrock=Bedrock(), runtime=Runtime(refusals={HAIKU_45: NOT_SUBMITTED}), sts=Sts(), quotas=Quotas()), sink)
 
 
 def test_an_existing_seat_refused_for_good_says_how_to_replace_it():
-    sink = Sink(seats=[SeatState("old", HAIKU_55, True, None)])
+    sink = Sink(seats=[SeatState("old", "bedrock", HAIKU_55, True, None)])
     with pytest.raises(SetupStopped) as caught:
-        _run(Clients(bedrock=Bedrock(form_in=True), runtime=Runtime(refusals={HAIKU_55: NOT_HERE}), sts=Sts(), quotas=Quotas()),
+        _run(BedrockClients(bedrock=Bedrock(form_in=True), runtime=Runtime(refusals={HAIKU_55: NOT_HERE}), sts=Sts(), quotas=Quotas()),
              sink, answers={})
     assert "sportspicker ai seat disable old" in str(caught.value) and NOT_ON_ACCOUNT in str(caught.value)
 
@@ -249,25 +269,25 @@ def test_a_new_account_aws_holds_at_zero_is_told_to_open_a_support_case():
     quotas = Quotas({US_RPM: 0.0, US_TPM: 0.0})
     sink = Sink()
     with pytest.raises(SetupStopped) as caught:
-        _run(Clients(bedrock=Bedrock(form_in=True), runtime=runtime, sts=Sts(), quotas=quotas), sink, answers={})
+        _run(BedrockClients(bedrock=Bedrock(form_in=True), runtime=runtime, sts=Sts(), quotas=quotas), sink, answers={"provider": "bedrock"})
     said = str(caught.value)
     assert US_RPM in said and US_TPM in said and "support case" in said and "Account and billing" in said
     assert sink.written == []
 
 
 def test_an_existing_seat_held_at_zero_is_not_told_to_switch_it_off():
-    sink = Sink(seats=[SeatState("haiku", HAIKU_45, True, None)])
+    sink = Sink(seats=[SeatState("haiku", "bedrock", HAIKU_45, True, None)])
     with pytest.raises(SetupStopped) as caught:
-        _run(Clients(bedrock=Bedrock(form_in=True), runtime=Runtime(refusals={HAIKU_45: SLOWED}), sts=Sts(),
+        _run(BedrockClients(bedrock=Bedrock(form_in=True), runtime=Runtime(refusals={HAIKU_45: SLOWED}), sts=Sts(),
                      quotas=Quotas({US_RPM: 0.0, US_TPM: 0.0})), sink, answers={})
     assert "support case" in str(caught.value) and "seat disable" not in str(caught.value)
     assert sink.checks == [("haiku", THROTTLED)]
 
 
 def test_a_passing_rate_limit_says_try_again_and_keeps_the_seat():
-    sink = Sink(seats=[SeatState("haiku", HAIKU_45, True, None)])
+    sink = Sink(seats=[SeatState("haiku", "bedrock", HAIKU_45, True, None)])
     with pytest.raises(SetupStopped) as caught:
-        _run(Clients(bedrock=Bedrock(form_in=True), runtime=Runtime(refusals={HAIKU_45: SLOWED}), sts=Sts(),
+        _run(BedrockClients(bedrock=Bedrock(form_in=True), runtime=Runtime(refusals={HAIKU_45: SLOWED}), sts=Sts(),
                      quotas=Quotas({US_RPM: 50.0, US_TPM: 200000.0})), sink, answers={})
     said = str(caught.value)
     assert "a minute" in said and "seat disable" not in said and "support case" not in said
@@ -276,10 +296,10 @@ def test_a_passing_rate_limit_says_try_again_and_keeps_the_seat():
 def test_other_industry_is_asked_only_when_the_industry_is_other():
     bedrock = Bedrock()
     answers = {k: v for k, v in ANSWERS.items() if k != "other-industry"}
-    said, asked = _run(Clients(bedrock=bedrock, runtime=Runtime(), sts=Sts(), quotas=Quotas()), Sink(), answers)
+    said, asked = _run(BedrockClients(bedrock=bedrock, runtime=Runtime(), sts=Sts(), quotas=Quotas()), Sink(), answers)
     assert "other-industry" not in asked and bedrock.sent[0]["otherIndustryOption"] == ""
     with pytest.raises(SetupStopped, match="--other-industry"):
-        _run(Clients(bedrock=Bedrock(), runtime=Runtime(), sts=Sts(), quotas=Quotas()), Sink(),
+        _run(BedrockClients(bedrock=Bedrock(), runtime=Runtime(), sts=Sts(), quotas=Quotas()), Sink(),
              {**answers, "industry": "Other"})
 
 
@@ -290,9 +310,9 @@ def test_a_seat_refused_for_the_form_does_not_say_to_run_what_just_ran():
 
 def test_quotas_that_cannot_be_read_say_which_permissions_setup_needs():
     denied = _refusal("AccessDeniedException", "User arn:aws:iam::123456789012:user/x is not authorized")
-    sink = Sink(seats=[SeatState("haiku", HAIKU_45, True, None)])
+    sink = Sink(seats=[SeatState("haiku", "bedrock", HAIKU_45, True, None)])
     with pytest.raises(SetupStopped) as caught:
-        _run(Clients(bedrock=Bedrock(form_in=True), runtime=Runtime(refusals={HAIKU_45: SLOWED}), sts=Sts(),
+        _run(BedrockClients(bedrock=Bedrock(form_in=True), runtime=Runtime(refusals={HAIKU_45: SLOWED}), sts=Sts(),
                      quotas=Quotas(error=denied)), sink, answers={})
     said = str(caught.value)
     assert "servicequotas:ListServiceQuotas" in said and "bedrock:GetInferenceProfile" in said
@@ -300,9 +320,9 @@ def test_quotas_that_cannot_be_read_say_which_permissions_setup_needs():
 
 
 def test_quotas_found_under_no_name_say_so_rather_than_retry_forever():
-    sink = Sink(seats=[SeatState("haiku", HAIKU_45, True, None)])
+    sink = Sink(seats=[SeatState("haiku", "bedrock", HAIKU_45, True, None)])
     with pytest.raises(SetupStopped) as caught:
-        _run(Clients(bedrock=Bedrock(form_in=True), runtime=Runtime(refusals={HAIKU_45: SLOWED}), sts=Sts(),
+        _run(BedrockClients(bedrock=Bedrock(form_in=True), runtime=Runtime(refusals={HAIKU_45: SLOWED}), sts=Sts(),
                      quotas=Quotas({})), sink, answers={})
     said = str(caught.value)
     assert "could not tell" in said and "support case" in said and "a minute" not in said
@@ -312,7 +332,7 @@ def test_two_throttled_models_list_the_quotas_once():
     quotas = Quotas({US_RPM: 0.0})
     runtime = Runtime(refusals={HAIKU_45: SLOWED, HAIKU_55: SLOWED})
     with pytest.raises(SetupStopped, match="support case"):
-        _run(Clients(bedrock=Bedrock(form_in=True), runtime=runtime, sts=Sts(), quotas=quotas), Sink(), answers={})
+        _run(BedrockClients(bedrock=Bedrock(form_in=True), runtime=runtime, sts=Sts(), quotas=quotas), Sink(), answers={"provider": "bedrock"})
     assert quotas.listed == 1
 
 
@@ -322,9 +342,9 @@ def test_a_throttle_is_not_blamed_on_a_model():
 
 
 def test_a_throttled_seat_s_stop_still_names_the_other_seats_refusals():
-    sink = Sink(seats=[SeatState("haiku", HAIKU_45, True, None), SeatState("new", HAIKU_55, True, None)])
+    sink = Sink(seats=[SeatState("haiku", "bedrock", HAIKU_45, True, None), SeatState("new", "bedrock", HAIKU_55, True, None)])
     with pytest.raises(SetupStopped) as caught:
-        _run(Clients(bedrock=Bedrock(form_in=True), runtime=Runtime(refusals={HAIKU_45: SLOWED, HAIKU_55: NOT_HERE}),
+        _run(BedrockClients(bedrock=Bedrock(form_in=True), runtime=Runtime(refusals={HAIKU_45: SLOWED, HAIKU_55: NOT_HERE}),
                      sts=Sts(), quotas=Quotas({US_RPM: 0.0})), sink, answers={})
     said = str(caught.value)
     assert "support case" in said and "new: " + NOT_ON_ACCOUNT in said
@@ -347,3 +367,67 @@ def test_an_other_industry_without_an_industry_of_other_is_refused_not_dropped(g
 ])
 def test_answers_that_fit_together_pass(given):
     check_given(given)
+
+
+API_HAIKU = "claude-haiku-5-5"
+API_ANSWERS = {"provider": "anthropic", "model": API_HAIKU, "seat-name": "haiku", "samples": "3",
+               "max-tokens-per-run": "20000", "monthly-usd": "5"}
+
+
+def test_an_api_install_needs_only_its_key_no_aws_and_no_form():
+    api = _Api(models=[API_HAIKU, "claude-sonnet-5-5"])
+    clients_for = _for(anthropic=AnthropicClients(client=api))
+    sink = Sink()
+    said, asked = _run(clients_for, sink, API_ANSWERS)
+    assert clients_for.built and set(clients_for.built) == {"anthropic"}  # never AWS
+    assert not any(k.startswith("company") or k == "confirm" for k in asked)
+    assert ("seat", "haiku", "anthropic", API_HAIKU, 3, 20000) in sink.written and ("cap", "demo", "5") in sink.written
+    assert sink.checks == [("haiku", "ok")]
+    assert "Anthropic API key: ok" in said
+
+
+def test_a_refused_key_stops_before_anything_is_asked_or_written():
+    api = _Api(error=_api_error("AuthenticationError", 401, "authentication_error", "invalid x-api-key"))
+    sink = Sink()
+    with pytest.raises(SetupStopped, match="API key was refused"):
+        _run(_for(anthropic=AnthropicClients(client=api)), sink, API_ANSWERS)
+    assert sink.written == []
+
+
+def test_an_account_with_no_credit_is_told_where_to_add_it():
+    broke = _api_error("BadRequestError", 400, "invalid_request_error",
+                       "Your credit balance is too low to access the Anthropic API.")
+    api = _Api(models=[API_HAIKU], refusals={API_HAIKU: broke})
+    sink = Sink()
+    with pytest.raises(SetupStopped) as caught:
+        _run(_for(anthropic=AnthropicClients(client=api)), sink, API_ANSWERS)
+    assert NO_CREDIT in str(caught.value) and sink.written == []
+
+
+def test_a_throttled_api_seat_says_wait_and_names_no_aws_step():
+    slowed = _api_error("RateLimitError", 429, "rate_limit_error", "<the prompt>")
+    sink = Sink(seats=[SeatState("haiku", "anthropic", API_HAIKU, True, None)])
+    with pytest.raises(SetupStopped) as caught:
+        _run(_for(anthropic=AnthropicClients(client=_Api(models=[API_HAIKU], refusals={API_HAIKU: slowed}))),
+             sink, answers={})
+    said = str(caught.value)
+    assert "a minute" in said and "support case" not in said and "AWS" not in said
+    assert sink.checks == [("haiku", THROTTLED)]
+
+
+def test_the_provider_is_asked_only_with_no_enabled_seat_and_must_be_one_we_know():
+    with pytest.raises(SetupStopped, match="--provider"):
+        _run(_for(), Sink(), {**API_ANSWERS, "provider": "openai"})
+    sink = Sink(seats=[SeatState("haiku", "anthropic", API_HAIKU, True, "ok")], caps={"demo"})
+    said, asked = _run(_for(anthropic=AnthropicClients(client=_Api(models=[API_HAIKU]))), sink, answers={})
+    assert "provider" not in asked
+
+
+def test_seats_of_both_providers_build_each_provider_s_clients_once():
+    bedrock = BedrockClients(bedrock=Bedrock(form_in=True), runtime=Runtime(), sts=Sts(), quotas=Quotas())
+    clients_for = _for(bedrock=bedrock, anthropic=AnthropicClients(client=_Api(models=[API_HAIKU])))
+    sink = Sink(seats=[SeatState("a", "bedrock", HAIKU_45, True, None), SeatState("b", "anthropic", API_HAIKU, True, None),
+                       SeatState("c", "bedrock", HAIKU_45, True, None)], caps={"demo"})
+    _run(clients_for, sink, answers={})
+    assert sorted(clients_for.built) == ["anthropic", "bedrock"]
+    assert sink.checks == [("a", "ok"), ("b", "ok"), ("c", "ok")]
