@@ -8,6 +8,9 @@ name ("ResourceNotFoundException") is safe but tells an operator nothing, so
 the refusals a first install meets are named here instead, each a fixed
 sentence that fits the 128-character error columns.
 
+Anthropic's API errors are recognised the same way, by the type in their
+body (`authentication_error`) plus, where needed, a phrase.
+
 A refusal is recognised by its error code plus a phrase of AWS's message. If
 AWS rewords it, the phrase stops matching and describe() falls back to the
 class name: the worst case is the old behaviour, never a wrong message.
@@ -22,8 +25,12 @@ NEEDS_PROFILE = ("Bedrock: this model is called through an inference profile "
 NEEDS_CRT = 'AWS: aws login credentials need botocore[crt] (install the cli extra)'
 EXPIRED_LOGIN = "AWS: the aws login session has expired; run aws login again"
 NO_CREDENTIALS = "AWS: no credentials found for this profile or machine"
-THROTTLED = ("AWS: throttled; a rate limit was reached, or AWS holds this account's quota at 0 "
+THROTTLED = ("Throttled: a rate limit was reached, or the provider holds this account's quota at 0 "
              "(sportspicker ai setup checks)")
+ANTHROPIC_KEY_REFUSED = "Anthropic: the API key was refused (a new one is at console.anthropic.com, API keys)"
+NO_CREDIT = "Anthropic: this account has no credit (console.anthropic.com, Billing)"
+ANTHROPIC_NO_MODEL = "Anthropic: this model is not available to this API key"
+ANTHROPIC_NOT_ALLOWED = "Anthropic: this API key may not use this model or feature"
 
 #: (error code, a phrase of AWS's message, lowercased) -> ours.
 _CLIENT = (
@@ -34,6 +41,18 @@ _CLIENT = (
     # Known by its code alone: AWS's wording varies, and says "per day" for a per-minute limit.
     # Any AWS call can throttle (Service Quotas, STS), so the message names no model.
     ("ThrottlingException", "", THROTTLED),
+)
+
+
+#: Anthropic's API: (the body's error type, a phrase of its message, lowercased) -> ours.
+_API = (
+    ("authentication_error", "", ANTHROPIC_KEY_REFUSED),
+    ("invalid_request_error", "credit balance is too low", NO_CREDIT),
+    ("billing_error", "", NO_CREDIT),
+    ("not_found_error", "", ANTHROPIC_NO_MODEL),
+    ("permission_error", "", ANTHROPIC_NOT_ALLOWED),
+    ("rate_limit_error", "", THROTTLED),
+    ("overloaded_error", "", THROTTLED),
 )
 
 
@@ -51,7 +70,15 @@ def describe(exc: BaseException) -> str:
             # Case-blind: an error mid-stream arrives as an event typed "throttlingException".
             if code.lower() == want_code.lower() and phrase in message:
                 return ours
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict) and isinstance(body.get("error"), dict):
+        kind, message = str(body["error"].get("type", "")), str(body["error"].get("message", "")).lower()
+        for want_kind, phrase, ours in _API:
+            if kind == want_kind and phrase in message:
+                return ours
     names = _classes(exc)
+    if "ModelThrottledException" in names:  # Strands' form of a 429 from Anthropic's API
+        return THROTTLED
     if "MissingDependencyException" in names and "botocore[crt]" in str(exc):
         return NEEDS_CRT
     if "LoginRefreshRequired" in names:

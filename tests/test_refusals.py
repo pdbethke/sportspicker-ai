@@ -3,7 +3,8 @@ import pytest
 from botocore.exceptions import (ClientError, LoginRefreshRequired, MissingDependencyException,
                                  NoCredentialsError)
 
-from sportspicker_ai.refusals import (EXPIRED_LOGIN, NEEDS_CRT, NEEDS_PROFILE, NO_CREDENTIALS,
+from sportspicker_ai.refusals import (ANTHROPIC_KEY_REFUSED, ANTHROPIC_NO_MODEL, ANTHROPIC_NOT_ALLOWED,
+                                      EXPIRED_LOGIN, NEEDS_CRT, NEEDS_PROFILE, NO_CREDENTIALS, NO_CREDIT,
                                       NO_MODEL_ACCESS, NOT_ON_ACCOUNT, THROTTLED, USE_CASE_FORM, describe)
 
 # AWS's words, as Bedrock answered on 2026-11-29 (the first two measured, the
@@ -50,7 +51,8 @@ def test_credential_failures_are_named():
 
 def test_every_message_fits_the_column_it_is_stored_in():
     for message in (USE_CASE_FORM, NOT_ON_ACCOUNT, NO_MODEL_ACCESS, NEEDS_PROFILE, NEEDS_CRT,
-                    EXPIRED_LOGIN, NO_CREDENTIALS, THROTTLED):
+                    EXPIRED_LOGIN, NO_CREDENTIALS, THROTTLED, ANTHROPIC_KEY_REFUSED, NO_CREDIT,
+                    ANTHROPIC_NO_MODEL, ANTHROPIC_NOT_ALLOWED):
         assert 0 < len(message) <= 128
 
 
@@ -81,3 +83,45 @@ def test_a_throttle_mid_stream_is_named_though_its_code_is_lower_camel_case():
     from botocore.exceptions import EventStreamError
     exc = EventStreamError({"Error": {"Code": "throttlingException", "Message": "Too many tokens"}}, "ConverseStream")
     assert describe(exc) == THROTTLED
+
+
+def _api_error(cls_name, status, kind, message):
+    import anthropic
+    import httpx
+    request = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+    return getattr(anthropic, cls_name)(message, response=httpx.Response(status, request=request),
+                                        body={"type": "error", "error": {"type": kind, "message": message}})
+
+
+# Anthropic's API, as its documented errors read (error-codes reference, read 2026-11-30).
+@pytest.mark.parametrize("cls_name,status,kind,message,ours", [
+    ("AuthenticationError", 401, "authentication_error", "invalid x-api-key", ANTHROPIC_KEY_REFUSED),
+    ("BadRequestError", 400, "invalid_request_error",
+     "Your credit balance is too low to access the Anthropic API.", NO_CREDIT),
+    ("PaymentRequiredError", 402, "billing_error", "<the prompt was here>", NO_CREDIT),
+    ("NotFoundError", 404, "not_found_error", "model: claude-haiku-9", ANTHROPIC_NO_MODEL),
+    ("PermissionDeniedError", 403, "permission_error", "<the prompt was here>", ANTHROPIC_NOT_ALLOWED),
+    ("RateLimitError", 429, "rate_limit_error", "<the prompt was here>", THROTTLED),
+    ("OverloadedError", 529, "overloaded_error", "<the prompt was here>", THROTTLED),
+])
+def test_an_api_refusal_is_named_in_our_words(cls_name, status, kind, message, ours):
+    said = describe(_api_error(cls_name, status, kind, message))
+    assert said == ours and message[:20] not in said
+
+
+def test_another_bad_request_is_its_class_name():
+    said = describe(_api_error("BadRequestError", 400, "invalid_request_error", "<the prompt was here>"))
+    assert said == "BadRequestError"
+
+
+def test_strands_throttle_and_a_lost_connection():
+    import anthropic
+    import httpx
+    from strands.types.exceptions import ModelThrottledException
+    assert describe(ModelThrottledException("<the prompt was here>")) == THROTTLED
+    lost = anthropic.APIConnectionError(request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"))
+    assert describe(lost) == "APIConnectionError"
+
+
+def test_the_throttle_names_no_company():
+    assert "AWS" not in THROTTLED and "Anthropic" not in THROTTLED
