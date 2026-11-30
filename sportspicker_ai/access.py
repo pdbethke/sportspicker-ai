@@ -16,7 +16,7 @@ done from the terminal: no console.
   non-streaming call went through without the form while the streamed one,
   rightly, did not.
 - Whether AWS holds the account's per-minute quotas for a model at 0
-  (held_at_zero). A new account's can be, whatever AWS's default (measured
+  (quota_holds). A new account's can be, whatever AWS's default (measured
   2026-11-30: Haiku 4.5 applied 0 against a default of 10,000 requests and
   5,000,000 tokens a minute), and every call is then throttled. Only AWS
   Support lifts that: Service Quotas refuses a request at or below the
@@ -26,6 +26,7 @@ Every function takes the boto3 client it needs, so the caller decides whose
 credentials and which region, and a test can stub it.
 """
 import json
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Literal
@@ -135,28 +136,46 @@ def probe(runtime, model_id: str) -> Probe:
     return Probe(model_id=model_id, ok=error is None, reason=call.error, usage=call)
 
 
-def _per_minute_quota_names(bedrock, model_id: str) -> set[str]:
+def _key(quota_name: str) -> str:
+    """A quota name as compared: case-folded, without a trailing version
+    ("... Haiku 4.5 V1"), which some Bedrock quota names carry."""
+    return re.sub(r"\s+v\d+$", "", quota_name.strip().casefold())
+
+
+def _per_minute_quota_keys(bedrock, model_id: str) -> set[str]:
     """Service Quotas' names for a profile's per-minute limits. AWS links a
     quota to a model only by name: "US Anthropic Claude Haiku 4.5" (a
     geographic profile) is limited by "Cross-region model inference requests
     per minute for Anthropic Claude Haiku 4.5", a "Global" one by "Global
-    cross-region ...". A renamed quota just stops matching."""
+    cross-region ..."."""
     scope, _, model = bedrock.get_inference_profile(inferenceProfileIdentifier=model_id)["inferenceProfileName"].partition(" ")
     route = "Global cross-region" if scope.lower() == "global" else "Cross-region"
-    return {f"{route} model inference {kind} per minute for {model}" for kind in ("requests", "tokens")}
+    return {_key(f"{route} model inference {kind} per minute for {model}") for kind in ("requests", "tokens")}
 
 
-def held_at_zero(bedrock, quotas, model_id: str) -> list[str]:
-    """The model's per-minute quotas this account has at 0, by name, sorted;
-    empty when none is (a throttle is then a passing rate limit)."""
-    wanted, held, token = _per_minute_quota_names(bedrock, model_id), [], None
+@dataclass(frozen=True)
+class QuotaHolds:
+    held: list[str]       # the quotas applied at 0, by AWS's name, sorted
+    unmatched: list[str]  # models none of whose quotas were found by name: nothing is known about them
+
+
+def quota_holds(bedrock, quotas, model_ids: list[str]) -> QuotaHolds:
+    """Which of these models' per-minute quotas this account has at 0, from
+    one listing of the account's Bedrock quotas. A model whose quotas match
+    no name (AWS renamed them, or lists none) is reported as unmatched, never
+    as not held."""
+    wanted = {m: _per_minute_quota_keys(bedrock, m) for m in model_ids}
+    listed, token = [], None
     while True:
         page = quotas.list_service_quotas(ServiceCode="bedrock", **({"NextToken": token} if token else {}))
-        held += [q["QuotaName"] for q in page.get("Quotas", []) if q["QuotaName"] in wanted and q["Value"] == 0]
+        listed += page.get("Quotas", [])
         token = page.get("NextToken")
         if not token:
             break
-    return sorted(held)
+    every = set().union(*wanted.values()) if wanted else set()
+    found = {_key(q["QuotaName"]) for q in listed}
+    held = sorted(q["QuotaName"] for q in listed if _key(q["QuotaName"]) in every and q["Value"] == 0)
+    return QuotaHolds(held=held, unmatched=[m for m, keys in wanted.items() if not keys & found])
 
 
 def check_credentials(sts) -> str | None:

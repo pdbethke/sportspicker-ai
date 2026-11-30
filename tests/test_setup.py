@@ -45,12 +45,15 @@ class Bedrock:
 
 
 class Quotas:
-    """Service Quotas: the account's applied Bedrock quotas, by name."""
-    def __init__(self, values=None):
-        self.values = dict(values or {})
+    """Service Quotas: the account's applied Bedrock quotas, by name; or a refusal."""
+    def __init__(self, values=None, error=None):
+        self.values, self.error, self.listed = dict(values or {}), error, 0
 
     def list_service_quotas(self, ServiceCode, **kw):
         assert ServiceCode == "bedrock"
+        self.listed += 1
+        if self.error:
+            raise self.error
         return {"Quotas": [{"QuotaName": n, "Value": v} for n, v in self.values.items()]}
 
 
@@ -282,3 +285,36 @@ def test_other_industry_is_asked_only_when_the_industry_is_other():
 def test_a_seat_refused_for_the_form_does_not_say_to_run_what_just_ran():
     # Right after setup sends the form, the seat's check still meets the form refusal.
     assert "submits it" not in USE_CASE_FORM and "15 minutes" in USE_CASE_FORM
+
+
+def test_quotas_that_cannot_be_read_say_which_permissions_setup_needs():
+    denied = _refusal("AccessDeniedException", "User arn:aws:iam::123456789012:user/x is not authorized")
+    sink = Sink(seats=[SeatState("haiku", HAIKU_45, True, None)])
+    with pytest.raises(SetupStopped) as caught:
+        _run(Clients(bedrock=Bedrock(form_in=True), runtime=Runtime(refusals={HAIKU_45: SLOWED}), sts=Sts(),
+                     quotas=Quotas(error=denied)), sink, answers={})
+    said = str(caught.value)
+    assert "servicequotas:ListServiceQuotas" in said and "bedrock:GetInferenceProfile" in said
+    assert "support case" in said and "123456789012" not in said
+
+
+def test_quotas_found_under_no_name_say_so_rather_than_retry_forever():
+    sink = Sink(seats=[SeatState("haiku", HAIKU_45, True, None)])
+    with pytest.raises(SetupStopped) as caught:
+        _run(Clients(bedrock=Bedrock(form_in=True), runtime=Runtime(refusals={HAIKU_45: SLOWED}), sts=Sts(),
+                     quotas=Quotas({})), sink, answers={})
+    said = str(caught.value)
+    assert "could not tell" in said and "support case" in said and "a minute" not in said
+
+
+def test_two_throttled_models_list_the_quotas_once():
+    quotas = Quotas({US_RPM: 0.0})
+    runtime = Runtime(refusals={HAIKU_45: SLOWED, HAIKU_55: SLOWED})
+    with pytest.raises(SetupStopped, match="support case"):
+        _run(Clients(bedrock=Bedrock(form_in=True), runtime=runtime, sts=Sts(), quotas=quotas), Sink(), answers={})
+    assert quotas.listed == 1
+
+
+def test_a_throttle_is_not_blamed_on_a_model():
+    # describe() names every ThrottlingException, including Service Quotas' or STS's own.
+    assert "model" not in THROTTLED

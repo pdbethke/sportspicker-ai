@@ -7,7 +7,7 @@ from botocore.exceptions import ClientError
 from botocore.stub import Stubber
 
 from sportspicker_ai.access import (UseCaseForm, candidate_models, check_credentials, form_submitted,
-                                    held_at_zero, probe, submit_form)
+                                    probe, quota_holds, submit_form)
 from sportspicker_ai.refusals import NOT_ON_ACCOUNT, USE_CASE_FORM
 
 HAIKU_45 = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
@@ -172,28 +172,42 @@ def _profile_named(pid, name):
             "models": [{"modelArn": "arn:aws:bedrock:us-east-1::foundation-model/m"}]}
 
 
-def test_held_at_zero_names_the_model_s_per_minute_quotas_that_aws_set_to_0():
+def test_quota_holds_names_the_per_minute_quotas_aws_set_to_0_listing_once_for_every_model():
+    bedrock, quotas = _client("bedrock"), _client("service-quotas")
+    gpid = "global.anthropic.claude-haiku-4-5-20251001-v1:0"
+    with Stubber(bedrock) as b, Stubber(quotas) as q:
+        b.add_response("get_inference_profile", _profile_named(HAIKU_45, "US Anthropic Claude Haiku 4.5"),
+                       {"inferenceProfileIdentifier": HAIKU_45})
+        b.add_response("get_inference_profile", _profile_named(gpid, "Global Anthropic Claude Haiku 4.5"),
+                       {"inferenceProfileIdentifier": gpid})
+        q.add_response("list_service_quotas", {"Quotas": [_quota(US_RPM, 0.0), _quota(OTHER, 0.0)], "NextToken": "p2"},
+                       {"ServiceCode": "bedrock"})
+        q.add_response("list_service_quotas", {"Quotas": [_quota(US_TPM, 0.0), _quota(GLOBAL_TPM, 5000000.0)]},
+                       {"ServiceCode": "bedrock", "NextToken": "p2"})
+        holds = quota_holds(bedrock, quotas, [HAIKU_45, gpid])
+        q.assert_no_pending_responses()  # one listing (two pages), not one per model
+    # Only these models' quotas, each on its own route; a nonzero one is not held.
+    assert (holds.held, holds.unmatched) == ([US_RPM, US_TPM], [])
+
+
+def test_a_model_whose_quotas_match_no_name_is_reported_not_taken_for_unheld():
     bedrock, quotas = _client("bedrock"), _client("service-quotas")
     with Stubber(bedrock) as b, Stubber(quotas) as q:
         b.add_response("get_inference_profile", _profile_named(HAIKU_45, "US Anthropic Claude Haiku 4.5"),
                        {"inferenceProfileIdentifier": HAIKU_45})
-        q.add_response("list_service_quotas", {"Quotas": [_quota(US_RPM, 0.0), _quota(OTHER, 0.0)], "NextToken": "p2"},
-                       {"ServiceCode": "bedrock"})
-        q.add_response("list_service_quotas", {"Quotas": [_quota(US_TPM, 0.0), _quota(GLOBAL_TPM, 0.0)]},
-                       {"ServiceCode": "bedrock", "NextToken": "p2"})
-        # Only this model's, only its route (us., not global.), across pages.
-        assert held_at_zero(bedrock, quotas, HAIKU_45) == [US_RPM, US_TPM]
+        q.add_response("list_service_quotas", {"Quotas": [_quota(OTHER, 0.0)]}, {"ServiceCode": "bedrock"})
+        holds = quota_holds(bedrock, quotas, [HAIKU_45])
+    assert (holds.held, holds.unmatched) == ([], [HAIKU_45])
 
 
-def test_a_global_profile_reads_the_global_quotas_and_a_nonzero_quota_is_not_held():
+def test_quota_names_match_whatever_their_case_or_version_suffix():
     bedrock, quotas = _client("bedrock"), _client("service-quotas")
-    pid = "global.anthropic.claude-haiku-4-5-20251001-v1:0"
+    renamed = "Cross-Region model inference tokens per minute for Anthropic Claude Haiku 4.5 V1"
     with Stubber(bedrock) as b, Stubber(quotas) as q:
-        b.add_response("get_inference_profile", _profile_named(pid, "Global Anthropic Claude Haiku 4.5"),
-                       {"inferenceProfileIdentifier": pid})
-        q.add_response("list_service_quotas", {"Quotas": [_quota(US_TPM, 0.0), _quota(GLOBAL_TPM, 5000000.0)]},
-                       {"ServiceCode": "bedrock"})
-        assert held_at_zero(bedrock, quotas, pid) == []
+        b.add_response("get_inference_profile", _profile_named(HAIKU_45, "US Anthropic Claude Haiku 4.5"),
+                       {"inferenceProfileIdentifier": HAIKU_45})
+        q.add_response("list_service_quotas", {"Quotas": [_quota(renamed, 0.0)]}, {"ServiceCode": "bedrock"})
+        assert quota_holds(bedrock, quotas, [HAIKU_45]).held == [renamed]
 
 
 def test_an_industry_of_other_needs_its_name():

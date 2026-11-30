@@ -22,7 +22,7 @@ from typing import Protocol
 
 from . import access
 from .prices import price_for
-from .refusals import THROTTLED, USE_CASE_FORM
+from .refusals import THROTTLED, USE_CASE_FORM, describe
 
 Ask = Callable[[str, str], str]
 Say = Callable[[str], None]
@@ -173,13 +173,23 @@ def _stop_for(clients: Clients, probes: list[access.Probe]) -> SetupStopped | No
     throttled = [p.model_id for p in probes if p.reason == THROTTLED]
     if not throttled:
         return None
-    held = sorted({n for m in throttled for n in access.held_at_zero(clients.bedrock, clients.quotas, m)})
-    if held:
+    case = (f"open a free support case of type Account and billing at {SUPPORT_CASE_URL} asking AWS to "
+            f"verify the account and apply Bedrock's default quotas, then run setup again")
+    try:
+        holds = access.quota_holds(clients.bedrock, clients.quotas, throttled)
+    except Exception as exc:  # no permission, or a model with no profile; AWS's words are never shown
         return SetupStopped(
-            f"AWS holds this account's Bedrock quotas at 0 ({'; '.join(held)}), so every call is throttled. "
-            f"AWS's API cannot raise them: open a free support case of type Account and billing at "
-            f"{SUPPORT_CASE_URL} asking AWS to verify the account and apply Bedrock's default quotas, "
-            f"then run setup again.")
+            f"Bedrock throttled {', '.join(throttled)}, and whether AWS holds this account's quotas at 0 "
+            f"could not be checked ({describe(exc)}; setup needs servicequotas:ListServiceQuotas and "
+            f"bedrock:GetInferenceProfile). On a new account a quota held at 0 is likely: {case}.")
+    if holds.held:
+        return SetupStopped(f"AWS holds this account's Bedrock quotas at 0 ({'; '.join(holds.held)}), so every "
+                            f"call is throttled. AWS's API cannot raise them: {case}.")
+    if holds.unmatched:
+        return SetupStopped(
+            f"Bedrock throttled {', '.join(holds.unmatched)}, and setup could not tell whether AWS holds its "
+            f"quotas at 0 (none matched by name in Service Quotas). If it keeps happening, check them there; "
+            f"on a new account, {case}.")
     return SetupStopped(f"Bedrock throttled {', '.join(throttled)}: its per-minute limit was reached. "
                         f"Run setup again in a minute.")
 

@@ -22,8 +22,8 @@ NEEDS_PROFILE = ("Bedrock: this model is called through an inference profile "
 NEEDS_CRT = 'AWS: aws login credentials need botocore[crt] (install the cli extra)'
 EXPIRED_LOGIN = "AWS: the aws login session has expired; run aws login again"
 NO_CREDENTIALS = "AWS: no credentials found for this profile or machine"
-THROTTLED = ("Bedrock: throttled; this model's per-minute limit was reached, or AWS holds "
-             "it at 0 (sportspicker ai setup checks)")
+THROTTLED = ("AWS: throttled; a rate limit was reached, or AWS holds this account's quota at 0 "
+             "(sportspicker ai setup checks)")
 
 #: (error code, a phrase of AWS's message, lowercased) -> ours.
 _CLIENT = (
@@ -32,6 +32,7 @@ _CLIENT = (
     ("AccessDeniedException", "don't have access to the model", NO_MODEL_ACCESS),
     ("ValidationException", "on-demand throughput isn", NEEDS_PROFILE),
     # Known by its code alone: AWS's wording varies, and says "per day" for a per-minute limit.
+    # Any AWS call can throttle (Service Quotas, STS), so the message names no model.
     ("ThrottlingException", "", THROTTLED),
 )
 
