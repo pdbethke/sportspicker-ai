@@ -221,3 +221,77 @@ def test_answers_are_trimmed_and_the_scheme_may_be_any_case():
     assert (data["companyWebsite"], data["companyName"]) == ("HTTPS://example.org", "Example Picks")
     with pytest.raises(ValueError, match="company_website"):
         _form(company_website="https://   ")
+
+
+class _Api:
+    """Anthropic's SDK client, as access uses it: models.list and messages.stream."""
+    def __init__(self, models=(), error=None, refusals=None, usage=None):
+        self._models, self._error, self._refusals = list(models), error, refusals or {}
+        self._usage = usage or {"input_tokens": 14, "output_tokens": 2, "cache_read_input_tokens": 0,
+                                "cache_creation_input_tokens": 0}
+        self.streamed = []
+        self.models = self
+        self.messages = self
+
+    def list(self):
+        if self._error:
+            raise self._error
+        return iter([type("M", (), {"id": m}) for m in self._models])
+
+    def stream(self, *, model, max_tokens, messages):
+        self.streamed.append((model, max_tokens))
+        api = self
+
+        class Stream:
+            def __enter__(self):
+                if model in api._refusals:
+                    raise api._refusals[model]
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def get_final_message(self):
+                return type("Msg", (), {"usage": type("U", (), dict(api._usage))})
+        return Stream()
+
+
+def _api_error(cls_name, status, kind, message):
+    import anthropic
+    import httpx
+    request = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+    return getattr(anthropic, cls_name)(message, response=httpx.Response(status, request=request),
+                                        body={"type": "error", "error": {"type": kind, "message": message}})
+
+
+def test_the_api_key_is_proven_by_listing_models_which_costs_nothing():
+    from sportspicker_ai.access import check_anthropic_key
+    from sportspicker_ai.refusals import ANTHROPIC_KEY_REFUSED
+    assert check_anthropic_key(_Api(models=["claude-haiku-5-5"])) is None
+    refused = _Api(error=_api_error("AuthenticationError", 401, "authentication_error", "invalid x-api-key"))
+    assert check_anthropic_key(refused) == ANTHROPIC_KEY_REFUSED
+
+
+def test_the_api_s_models_offered_are_the_priced_ones_sorted():
+    from sportspicker_ai.access import anthropic_models
+    api = _Api(models=["claude-sonnet-5-5", "claude-haiku-5-5", "claude-mythos-9", "claude-haiku-4-5-20251001"])
+    assert anthropic_models(api) == ["claude-haiku-4-5-20251001", "claude-haiku-5-5", "claude-sonnet-5-5"]
+
+
+def test_an_api_probe_is_one_tiny_streamed_call_with_its_cost():
+    from sportspicker_ai.access import PROBE_MAX_TOKENS, anthropic_probe
+    api = _Api(usage={"input_tokens": 1_000_000, "output_tokens": 0, "cache_read_input_tokens": 0,
+                      "cache_creation_input_tokens": 0})
+    p = anthropic_probe(api, "claude-sonnet-5-5")
+    assert (p.provider, p.ok, p.reason) == ("anthropic", True, None)
+    assert p.usage.input_tokens == 1_000_000 and str(p.usage.cost_usd) == "2"
+    assert api.streamed == [("claude-sonnet-5-5", PROBE_MAX_TOKENS)]
+
+
+def test_an_api_probe_refused_says_why_and_never_raises():
+    from sportspicker_ai.access import anthropic_probe
+    from sportspicker_ai.refusals import NO_CREDIT
+    broke = _api_error("BadRequestError", 400, "invalid_request_error",
+                       "Your credit balance is too low to access the Anthropic API.")
+    p = anthropic_probe(_Api(refusals={"claude-haiku-5-5": broke}), "claude-haiku-5-5")
+    assert (p.ok, p.reason, p.usage.input_tokens) == (False, NO_CREDIT, 0)
