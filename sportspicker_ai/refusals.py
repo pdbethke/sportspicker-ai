@@ -12,8 +12,8 @@ A refusal is recognised by its error code plus a phrase of AWS's message. If
 AWS rewords it, the phrase stops matching and describe() falls back to the
 class name: the worst case is the old behaviour, never a wrong message.
 """
-USE_CASE_FORM = ("Bedrock: Anthropic's use case form is not submitted for this AWS account "
-                 "(sportspicker ai setup submits it)")
+USE_CASE_FORM = ("Bedrock: Anthropic's use case form is not on file for this AWS account "
+                 "(once sent, access can take 15 minutes)")
 NOT_ON_ACCOUNT = ("Bedrock: this model is not available to this AWS account "
                   "(its plan or region); sportspicker ai models lists what is")
 NO_MODEL_ACCESS = "Bedrock: this AWS account has no access to this model in this region"

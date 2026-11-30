@@ -59,6 +59,10 @@ class UseCaseForm:
                 raise ValueError(f"{name}: required")
             if len(value) > limit:
                 raise ValueError(f"{name}: at most {limit} characters, not {len(value)}")
+        if not self.company_website.startswith("https://") or len(self.company_website) <= len("https://"):
+            raise ValueError(f"company_website: a web address starting https://, not {self.company_website!r}")
+        if self.industry.strip().lower() == "other" and not self.other_industry.strip():
+            raise ValueError("other_industry: required when the industry is Other")
         if self.intended_users not in _INTENDED:
             raise ValueError(f"intended_users: one of {', '.join(_INTENDED)}, not {self.intended_users!r}")
 

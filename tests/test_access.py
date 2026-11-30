@@ -39,6 +39,8 @@ def test_the_form_sends_exactly_aws_s_six_fields():
     ("company_name", "", "company_name"),
     ("company_name", "x" * 129, "company_name"),
     ("company_website", "", "company_website"),
+    ("company_website", "sportspicker", "company_website"),  # a real run's answer, 2026-11-29
+    ("company_website", "http://example.org", "company_website"),
     ("industry", " ", "industry"),
     ("other_industry", "x" * 129, "other_industry"),
     ("use_cases", "", "use_cases"),
@@ -192,3 +194,9 @@ def test_a_global_profile_reads_the_global_quotas_and_a_nonzero_quota_is_not_hel
         q.add_response("list_service_quotas", {"Quotas": [_quota(US_TPM, 0.0), _quota(GLOBAL_TPM, 5000000.0)]},
                        {"ServiceCode": "bedrock"})
         assert held_at_zero(bedrock, quotas, pid) == []
+
+
+def test_an_industry_of_other_needs_its_name():
+    with pytest.raises(ValueError, match="other_industry"):
+        _form(industry="Other", other_industry=" ")
+    assert json.loads(_form(industry="Other", other_industry="Sports").form_data())["otherIndustryOption"] == "Sports"

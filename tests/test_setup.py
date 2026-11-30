@@ -267,3 +267,18 @@ def test_a_passing_rate_limit_says_try_again_and_keeps_the_seat():
                      quotas=Quotas({US_RPM: 50.0, US_TPM: 200000.0})), sink, answers={})
     said = str(caught.value)
     assert "a minute" in said and "seat disable" not in said and "support case" not in said
+
+
+def test_other_industry_is_asked_only_when_the_industry_is_other():
+    bedrock = Bedrock()
+    answers = {k: v for k, v in ANSWERS.items() if k != "other-industry"}
+    said, asked = _run(Clients(bedrock=bedrock, runtime=Runtime(), sts=Sts(), quotas=Quotas()), Sink(), answers)
+    assert "other-industry" not in asked and bedrock.sent[0]["otherIndustryOption"] == ""
+    with pytest.raises(SetupStopped, match="--other-industry"):
+        _run(Clients(bedrock=Bedrock(), runtime=Runtime(), sts=Sts(), quotas=Quotas()), Sink(),
+             {**answers, "industry": "Other"})
+
+
+def test_a_seat_refused_for_the_form_does_not_say_to_run_what_just_ran():
+    # Right after setup sends the form, the seat's check still meets the form refusal.
+    assert "submits it" not in USE_CASE_FORM and "15 minutes" in USE_CASE_FORM

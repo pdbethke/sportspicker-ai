@@ -82,10 +82,10 @@ class Sink(Protocol):
 
 FORM_QUESTIONS = (
     ("company-name", "Company or project name (sent to AWS and Anthropic)"),
-    ("company-website", "Website (a project or GitHub page will do)"),
+    ("company-website", "Website, starting https:// (a project or GitHub page will do)"),
     ("intended-users", "Who will use it: internal, external or both"),
     ("industry", "Industry"),
-    ("other-industry", "Other industry, if the one above is Other (blank if not)"),
+    ("other-industry", "Which industry, since the one above is Other"),
     ("use-cases", "What the AI is for"),
 )
 
@@ -112,7 +112,12 @@ def form(clients: Clients, ask: Ask, say: Say) -> None:
         say("Anthropic's use case form: already submitted")
         return
     say("Bedrock refuses Claude until this AWS account submits Anthropic's use case form. Its answers:")
-    answers = {key: ask(key, question) for key, question in FORM_QUESTIONS}
+    answers = {}
+    for key, question in FORM_QUESTIONS:
+        if key == "other-industry" and answers["industry"].strip().lower() != "other":
+            answers[key] = ""  # AWS's field for an industry of Other; not asked otherwise
+            continue
+        answers[key] = ask(key, question)
     try:
         filled = access.UseCaseForm(
             company_name=answers["company-name"], company_website=answers["company-website"],
