@@ -49,9 +49,9 @@ class CallUsage:
                       "ended_at": datetime.fromisoformat(data["ended_at"])})
 
 
-def cost(model_id: str, *, input_tokens: int, output_tokens: int,
+def cost(provider: str, model_id: str, *, input_tokens: int, output_tokens: int,
          cache_read_tokens: int, cache_write_tokens: int) -> Decimal | None:
-    price = price_for(model_id)
+    price = price_for(provider, model_id)
     if price is None:
         return None
     rates: Rates = price
@@ -64,7 +64,7 @@ def cost(model_id: str, *, input_tokens: int, output_tokens: int,
     return total.normalize() if total else Decimal("0")
 
 
-def usage_from_strands(model_id: str, usage: dict | None, *, started_at: datetime,
+def usage_from_strands(provider: str, model_id: str, usage: dict | None, *, started_at: datetime,
                        ended_at: datetime, error: BaseException | None = None) -> CallUsage:
     """A call from Strands' Usage (inputTokens, outputTokens, cacheRead/WriteInputTokens).
     No usage (the call failed before the provider answered) counts as no tokens."""
@@ -73,6 +73,6 @@ def usage_from_strands(model_id: str, usage: dict | None, *, started_at: datetim
                   output_tokens=int(usage.get("outputTokens", 0) or 0),
                   cache_read_tokens=int(usage.get("cacheReadInputTokens", 0) or 0),
                   cache_write_tokens=int(usage.get("cacheWriteInputTokens", 0) or 0))
-    return CallUsage(model_id=model_id, **tokens, cost_usd=cost(model_id, **tokens),
+    return CallUsage(model_id=model_id, **tokens, cost_usd=cost(provider, model_id, **tokens),
                      started_at=started_at, ended_at=ended_at,
                      error=None if error is None else describe(error))

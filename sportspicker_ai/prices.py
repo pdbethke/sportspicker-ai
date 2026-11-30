@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Elastic-2.0
 """
-What a Bedrock model costs, per million tokens, dated.
+What a Claude model costs, per million tokens, dated, by provider.
 
 A seat may name only a model with a price here (seats.seat_error): a call
 whose cost is unknown could never count against a club's spend cap.
@@ -19,6 +19,11 @@ profile: the higher of the two, so a cap errs toward stopping early.
 Claude Haiku 4.5 (read from the same page 2026-11-29) is here because the
 first account it ran on could call no 5.5 model yet. Its Bedrock id carries a
 date and version, and price_for matches ids exactly.
+
+Anthropic's API (provider "anthropic") charges the global price: the same
+page is the source of both, and Bedrock's global profiles are priced at the
+API's rate. Its ids (`claude-haiku-5-5`) map to the base keys below; an id of
+one provider under the other has no price, so a mixed-up seat is refused.
 
 Haiku 5.5 charges more for a prompt over 100,000 tokens (the whole request,
 cache reads and writes included): `long_prompt` holds that tier.
@@ -66,9 +71,29 @@ PRICES: dict[str, Price] = {
 }
 
 
-def price_for(model_id: str) -> Price | None:
-    """The price of a model id as Bedrock takes it: a base id, a `global.`
-    profile (the base price) or a regional profile (a tenth more)."""
+#: Anthropic's API ids -> the base key of the same model (the global price).
+_API_IDS = {
+    "claude-haiku-5-5": "anthropic.claude-haiku-5-5",
+    "claude-sonnet-5-5": "anthropic.claude-sonnet-5-5",
+    "claude-opus-5-5": "anthropic.claude-opus-5-5",
+    "claude-haiku-4-5": "anthropic.claude-haiku-4-5-20251001-v1:0",
+    "claude-haiku-4-5-20251001": "anthropic.claude-haiku-4-5-20251001-v1:0",
+}
+
+
+def price_for(provider: str, model_id: str) -> Price | None:
+    """The price of a model id as its provider takes it. Bedrock: a base id,
+    a `global.` profile (the base price) or a regional profile (a tenth
+    more). Anthropic's API: one of its ids, at the base price."""
+    if provider == "anthropic":
+        base = _API_IDS.get(model_id)
+        return None if base is None else PRICES[base]
+    if provider != "bedrock":
+        return None
+    return _bedrock_price(model_id)
+
+
+def _bedrock_price(model_id: str) -> Price | None:
     if model_id.startswith("global."):
         return PRICES.get(model_id[len("global."):])
     factor = REGIONAL_PREMIUM

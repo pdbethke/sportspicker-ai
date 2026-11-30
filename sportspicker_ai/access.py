@@ -111,11 +111,12 @@ def candidate_models(bedrock) -> list[str]:
         token = page.get("nextToken")
         if not token:
             break
-    return sorted(i for i in set(ids) if ".anthropic." in f".{i}" and price_for(i) is not None)
+    return sorted(i for i in set(ids) if ".anthropic." in f".{i}" and price_for("bedrock", i) is not None)
 
 
 @dataclass(frozen=True)
 class Probe:
+    provider: str
     model_id: str
     ok: bool
     reason: str | None  # refusals.describe of the failure; None when ok
@@ -135,8 +136,8 @@ def probe(runtime, model_id: str) -> Probe:
                 usage = event["metadata"].get("usage")
     except Exception as exc:  # a refusal is the answer here, not a crash
         error = exc
-    call = usage_from_strands(model_id, usage, started_at=started, ended_at=datetime.now(timezone.utc), error=error)
-    return Probe(model_id=model_id, ok=error is None, reason=call.error, usage=call)
+    call = usage_from_strands("bedrock", model_id, usage, started_at=started, ended_at=datetime.now(timezone.utc), error=error)
+    return Probe(provider="bedrock", model_id=model_id, ok=error is None, reason=call.error, usage=call)
 
 
 def _key(quota_name: str) -> str:

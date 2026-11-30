@@ -72,7 +72,7 @@ def _prompt(question: Question, context: str) -> str:
     return "\n".join(lines)
 
 
-async def _sample(model, schema, prompt: str, model_id: str) -> tuple[str | None, CallUsage]:
+async def _sample(model, schema, prompt: str, provider: str, model_id: str) -> tuple[str | None, CallUsage]:
     started = datetime.now(timezone.utc)
     usage = None
     try:
@@ -83,10 +83,10 @@ async def _sample(model, schema, prompt: str, model_id: str) -> tuple[str | None
                 usage = event["stop"][2]
             if "output" in event:
                 output = event["output"]
-        return output.answer, usage_from_strands(model_id, usage, started_at=started,
+        return output.answer, usage_from_strands(provider, model_id, usage, started_at=started,
                                                  ended_at=datetime.now(timezone.utc))
     except Exception as exc:  # the call is still a cost; the decision fails below
-        return None, usage_from_strands(model_id, usage, started_at=started,
+        return None, usage_from_strands(provider, model_id, usage, started_at=started,
                                         ended_at=datetime.now(timezone.utc), error=exc)
 
 
@@ -94,7 +94,7 @@ async def decide(model, question: Question, context: str, *, seat: Seat) -> Deci
     ids = tuple(o.id for o in question.options)
     schema = create_model("Answer", answer=(Literal[ids], ...))
     prompt = _prompt(question, context)
-    results = await asyncio.gather(*[_sample(model, schema, prompt, seat.model_id)
+    results = await asyncio.gather(*[_sample(model, schema, prompt, seat.provider, seat.model_id)
                                      for _ in range(seat.samples)])
     answers = [a for a, _ in results]
     calls = [c for _, c in results]

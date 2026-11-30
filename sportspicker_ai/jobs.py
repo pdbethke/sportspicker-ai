@@ -60,11 +60,11 @@ class _Run:
         except Exception as exc:
             # The turns made before the failure were billed: count them.
             spent = dict(agent.event_loop_metrics.accumulated_usage)
-            self.calls.append(usage_from_strands(self.spec.seat.model_id, spent, started_at=started,
+            self.calls.append(usage_from_strands(self.spec.seat.provider, self.spec.seat.model_id, spent, started_at=started,
                                                  ended_at=datetime.now(timezone.utc), error=exc))
             raise
         self.calls.append(usage_from_strands(
-            self.spec.seat.model_id, dict(result.metrics.accumulated_usage),
+            self.spec.seat.provider, self.spec.seat.model_id, dict(result.metrics.accumulated_usage),
             started_at=started, ended_at=datetime.now(timezone.utc)))
         if result.stop_reason == "limit_total_tokens":
             raise _CeilingReached()

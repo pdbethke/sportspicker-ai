@@ -100,14 +100,14 @@ FORM_QUESTIONS = (
 )
 
 
-def _price(model_id: str) -> str:
-    p = price_for(model_id)
+def _price(provider: str, model_id: str) -> str:
+    p = price_for(provider, model_id)
     return f"${p.input_per_mtok.normalize()} in / ${p.output_per_mtok.normalize()} out per million tokens"
 
 
 def _line(probe: access.Probe) -> str:
     status = "works" if probe.ok else f"refused: {probe.reason}"
-    return f"  {probe.model_id} ({_price(probe.model_id)}): {status}; this check cost ${probe.usage.cost_usd}"
+    return f"  {probe.model_id} ({_price(probe.provider, probe.model_id)}): {status}; this check cost ${probe.usage.cost_usd}"
 
 
 def credentials(clients: Clients, say: Say) -> None:

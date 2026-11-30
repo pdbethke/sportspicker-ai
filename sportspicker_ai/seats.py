@@ -53,7 +53,7 @@ class Seat:
 
 def seat_error(seat: Seat) -> str | None:
     """Why a seat cannot be saved, or None."""
-    if price_for(seat.model_id) is None:
+    if price_for(seat.provider, seat.model_id) is None:
         return f"no price is known for {seat.model_id}"
     return None
 
