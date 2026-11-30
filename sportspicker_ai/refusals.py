@@ -44,6 +44,11 @@ _CLIENT = (
 )
 
 
+class NotSetUp(ValueError):
+    """A setting this install lacks (a key, a region), raised with our own
+    words, so describe() keeps them: they never hold a provider's text."""
+
+
 #: Anthropic's API: (the body's error type, a phrase of its message, lowercased) -> ours.
 _API = (
     ("authentication_error", "", ANTHROPIC_KEY_REFUSED),
@@ -62,6 +67,8 @@ def _classes(exc: BaseException) -> set[str]:
 
 def describe(exc: BaseException) -> str:
     """Our sentence for a known refusal, else the exception's class name."""
+    if isinstance(exc, NotSetUp):
+        return str(exc)[:128]
     response = getattr(exc, "response", None)
     if isinstance(response, dict):
         error = response.get("Error") or {}

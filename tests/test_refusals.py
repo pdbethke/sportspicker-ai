@@ -125,3 +125,10 @@ def test_strands_throttle_and_a_lost_connection():
 
 def test_the_throttle_names_no_company():
     assert "AWS" not in THROTTLED and "Anthropic" not in THROTTLED
+
+
+def test_a_setting_this_install_lacks_is_said_in_its_own_words():
+    from sportspicker_ai.refusals import NotSetUp
+    assert describe(NotSetUp("ANTHROPIC_API_KEY is not set on this install")) == \
+        "ANTHROPIC_API_KEY is not set on this install"
+    assert len(describe(NotSetUp("x" * 300))) == 128

@@ -35,7 +35,8 @@ def test_an_unpriced_model_is_named():
 
 
 def test_the_model_needs_a_region_and_takes_only_the_seat_s_options():
-    with pytest.raises(ValueError, match="region"):
+    from sportspicker_ai.refusals import NotSetUp
+    with pytest.raises(NotSetUp, match="region"):
         model_for(seat())
     # Fake keys: a test must never pick up the machine's real AWS login.
     session = boto3.Session(aws_access_key_id="test", aws_secret_access_key="test",
@@ -66,7 +67,8 @@ def test_an_id_of_the_other_provider_is_refused_as_unpriced():
 
 
 def test_an_api_seat_s_model_needs_the_key_and_caps_each_call():
-    with pytest.raises(ValueError, match="ANTHROPIC_API_KEY"):
+    from sportspicker_ai.refusals import NotSetUp
+    with pytest.raises(NotSetUp, match="ANTHROPIC_API_KEY"):
         model_for(seat(provider="anthropic", model_id=API))
     model = model_for(seat(provider="anthropic", model_id=API), anthropic_key="sk-test")
     config = model.get_config()

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from .prices import price_for
+from .refusals import NotSetUp
 
 PROVIDERS = ("bedrock", "anthropic")
 #: The model options a seat may set, by provider. Anything else is refused,
@@ -74,12 +75,12 @@ def model_for(seat: Seat, *, region: str | None = None, boto_session=None, anthr
         from strands.models.anthropic import AnthropicModel
 
         if not anthropic_key:
-            raise ValueError("anthropic_key: an anthropic seat needs the API key (ANTHROPIC_API_KEY)")
+            raise NotSetUp("anthropic_key: an anthropic seat needs the API key (ANTHROPIC_API_KEY)")
         return AnthropicModel(client_args={"api_key": anthropic_key}, model_id=seat.model_id,
                               max_tokens=int(seat.options.get("max_tokens", seat.max_tokens_per_run)))
     from strands.models.bedrock import BedrockModel
 
     if not region:
-        raise ValueError("region: the AWS region where Bedrock model access is enabled")
+        raise NotSetUp("region: the AWS region where Bedrock model access is enabled")
     return BedrockModel(boto_session=boto_session, region_name=None if boto_session else region,
                         model_id=seat.model_id, **dict(seat.options))
