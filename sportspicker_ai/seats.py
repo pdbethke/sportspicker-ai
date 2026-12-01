@@ -101,7 +101,7 @@ def model_for(seat: Seat, *, region: str | None = None, boto_session=None, anthr
         from strands.models.anthropic import AnthropicModel
 
         if not anthropic_key:
-            raise NotSetUp("anthropic_key: an anthropic seat needs the API key (ANTHROPIC_API_KEY)")
+            raise NotSetUp("anthropic_key: an anthropic seat needs this install's Anthropic API key")
         return AnthropicModel(client_args={"api_key": anthropic_key}, model_id=seat.model_id,
                               max_tokens=call_ceiling(seat))
     from strands.models.bedrock import BedrockModel

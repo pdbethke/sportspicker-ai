@@ -68,8 +68,11 @@ def test_an_id_of_the_other_provider_is_refused_as_unpriced():
 
 def test_an_api_seat_s_model_needs_the_key_and_caps_each_call():
     from sportspicker_ai.refusals import NotSetUp
-    with pytest.raises(NotSetUp, match="ANTHROPIC_API_KEY"):
+    # Where the key comes from is the install's to say (a variable locally, a
+    # secret on AWS), so this names neither.
+    with pytest.raises(NotSetUp, match="Anthropic API key") as caught:
         model_for(seat(provider="anthropic", model_id=API))
+    assert "ANTHROPIC_API_KEY" not in str(caught.value)
     model = model_for(seat(provider="anthropic", model_id=API), anthropic_key="sk-test")
     config = model.get_config()
     assert config["model_id"] == API and config["max_tokens"] == 20000  # the run's ceiling

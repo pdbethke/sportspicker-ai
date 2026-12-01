@@ -415,6 +415,18 @@ def test_a_throttled_api_seat_says_wait_and_names_no_aws_step():
     assert sink.checks == [("haiku", THROTTLED)]
 
 
+def test_an_overloaded_api_says_it_is_anthropic_busy_not_a_rate_limit():
+    from sportspicker_ai.refusals import OVERLOADED
+    busy = _api_error("OverloadedError", 529, "overloaded_error", "<the prompt>")
+    sink = Sink(seats=[SeatState("haiku", "anthropic", API_HAIKU, True, None)])
+    with pytest.raises(SetupStopped) as caught:
+        _run(_for(anthropic=AnthropicClients(client=_Api(models=[API_HAIKU], refusals={API_HAIKU: busy}))),
+             sink, answers={})
+    said = str(caught.value)
+    assert "overloaded" in said and "rate limit" not in said and "switch" not in said.lower()
+    assert sink.checks == [("haiku", OVERLOADED)]
+
+
 def test_the_provider_is_asked_only_with_no_enabled_seat_and_must_be_one_we_know():
     with pytest.raises(SetupStopped, match="--provider"):
         _run(_for(), Sink(), {**API_ANSWERS, "provider": "openai"})

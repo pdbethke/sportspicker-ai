@@ -5,7 +5,8 @@ from botocore.exceptions import (ClientError, LoginRefreshRequired, MissingDepen
 
 from sportspicker_ai.refusals import (ANTHROPIC_KEY_REFUSED, ANTHROPIC_NO_MODEL, ANTHROPIC_NOT_ALLOWED,
                                       EXPIRED_LOGIN, NEEDS_CRT, NEEDS_PROFILE, NO_CREDENTIALS, NO_CREDIT,
-                                      NO_MODEL_ACCESS, NOT_ON_ACCOUNT, THROTTLED, USE_CASE_FORM, describe)
+                                      NO_MODEL_ACCESS, NOT_ON_ACCOUNT, OVERLOADED, THROTTLED, USE_CASE_FORM,
+                                      describe)
 
 # AWS's words, as Bedrock answered on 2026-11-29 (the first two measured, the
 # rest from AWS's documented errors). A member's prompt can ride in a
@@ -102,7 +103,8 @@ def _api_error(cls_name, status, kind, message):
     ("NotFoundError", 404, "not_found_error", "model: claude-haiku-9", ANTHROPIC_NO_MODEL),
     ("PermissionDeniedError", 403, "permission_error", "<the prompt was here>", ANTHROPIC_NOT_ALLOWED),
     ("RateLimitError", 429, "rate_limit_error", "<the prompt was here>", THROTTLED),
-    ("OverloadedError", 529, "overloaded_error", "<the prompt was here>", THROTTLED),
+    # A 529 is Anthropic busy for everyone, not this account's limit: said apart.
+    ("OverloadedError", 529, "overloaded_error", "<the prompt was here>", OVERLOADED),
 ])
 def test_an_api_refusal_is_named_in_our_words(cls_name, status, kind, message, ours):
     said = describe(_api_error(cls_name, status, kind, message))

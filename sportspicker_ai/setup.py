@@ -28,7 +28,7 @@ from typing import Protocol
 
 from . import access
 from .prices import price_for
-from .refusals import NO_CREDIT, THROTTLED, USE_CASE_FORM, describe
+from .refusals import NO_CREDIT, OVERLOADED, THROTTLED, USE_CASE_FORM, describe
 from .seats import API_OUTPUT_LIMIT
 
 Ask = Callable[[str, str], str]
@@ -222,6 +222,10 @@ def _stop_for(clients_for: ClientsFor, probes: list[access.Probe]) -> SetupStopp
         if api:
             return SetupStopped(f"Anthropic's API throttled {', '.join(api)}: a rate limit was reached. "
                                 f"Run setup again in a minute.")
+        busy = [p.model_id for p in probes if p.reason == OVERLOADED]
+        if busy:
+            return SetupStopped(f"Anthropic's API is overloaded for everyone right now ({', '.join(busy)}); "
+                                f"nothing is wrong with this install. Run setup again in a few minutes.")
         return None
     clients = clients_for("bedrock")
     case = (f"open a free support case of type Account and billing at {SUPPORT_CASE_URL} asking AWS to "
@@ -253,7 +257,7 @@ def seat(provider: str | None, clients_for: ClientsFor, sink: Sink, ask: Ask, sa
     if checked:
         if (stop := _stop_for(clients_for, [p for _, p in checked])) is not None:
             others = [f"{s.name} ({s.provider}): {p.reason}" for s, p in checked
-                      if p.reason not in (THROTTLED, USE_CASE_FORM, NO_CREDIT)]
+                      if p.reason not in (THROTTLED, OVERLOADED, USE_CASE_FORM, NO_CREDIT)]
             if others:  # a wait-it-out stop must not hide a seat that needs replacing
                 raise SetupStopped(f"{stop} Also refused: {'; '.join(others)}.")
             raise stop
