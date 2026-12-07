@@ -156,6 +156,21 @@ async def test_the_run_stops_at_the_seat_s_token_ceiling():
     assert outcome.status == "failed" and outcome.error == "token ceiling reached"
 
 
+async def test_sampling_stays_inside_the_seat_s_token_ceiling():
+    # Gathering costs 110, leaving 290: the first sample (110) is asked, and
+    # the other two (220) no longer fit in the 180 left. Asked all at once,
+    # the three samples took the run to 440 on a ceiling of 400.
+    port = FakePort(games=[game(1)])
+    tight = Seat(name="s", provider="bedrock", model_id=SEAT.model_id, samples=3, max_tokens_per_run=400, options={})
+    port.spec = AgentSpec(**{**port.spec.__dict__, "seat": tight})
+    model = StubModel(replies=[gather()], answers=[{"answer": "home"}] * 3)
+    outcome = await run(request(), port, model_factory=lambda seat: model, secrets=no_secrets, approved_hosts=set)
+    assert outcome.status == "failed" and outcome.error == "token ceiling reached"
+    [(calls, _, _)] = port.records
+    assert sum(c.input_tokens + c.output_tokens for c in calls) <= 400
+    assert len(calls) == 2
+
+
 async def test_a_failure_inside_the_agent_s_loop_still_counts_the_turns_it_made():
     # One invoke: a tool call (turn 1, priced), then the provider fails (turn 2).
     port = FakePort(games=[game(1)])

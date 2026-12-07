@@ -16,12 +16,15 @@ calls made still cost money and count against the club's cap).
 - chat: one reply to the member's message, read tools only.
 
 The seat's `max_tokens_per_run` bounds a run: it is checked before each step
-and passed to Strands as the remaining total, and reaching it fails the run.
+and passed to Strands as the remaining total, or to a decision as its budget
+(decide.py prices the samples before asking them), and reaching it fails the
+run. One call can still go past it, the step's first, as no call's input is
+known before it is sent.
 """
 from collections.abc import Callable
 
 from .agent import build_agent
-from .decide import DecisionFailed, Option, Question, decide
+from .decide import DecisionFailed, Option, OverBudget, Question, decide
 from .ports import AdmitRequest, Port, RecordedDecision, RunOutcome
 from .refusals import describe
 from .sources import open_sources
@@ -71,12 +74,15 @@ class _Run:
         return str(result).strip()
 
     async def decide_game(self, game: dict, gathered: str):
-        self._left()
+        left = self._left()
         question = Question(id="winner", prompt="Which side wins this game?", options=(
             Option("home", f"{game['home']['name']} (home)"),
             Option("away", f"{game['away']['name']} (away)")))
         try:
-            decision = await decide(self.model, question, gathered, seat=self.spec.seat)
+            decision = await decide(self.model, question, gathered, seat=self.spec.seat, budget=left)
+        except OverBudget as short:
+            self.calls.extend(short.calls)
+            raise _CeilingReached() from short
         except DecisionFailed as failed:
             self.calls.extend(failed.calls)
             raise
