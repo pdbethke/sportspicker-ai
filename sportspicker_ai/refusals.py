@@ -29,8 +29,13 @@ THROTTLED = ("Throttled: a rate limit was reached, or the provider holds this ac
              "(sportspicker ai setup checks)")
 ANTHROPIC_KEY_REFUSED = "Anthropic: the API key was refused (a new one is at console.anthropic.com, API keys)"
 NO_CREDIT = "Anthropic: this account has no credit (console.anthropic.com, Billing)"
-ANTHROPIC_NO_MODEL = "Anthropic: this model is not available to this API key"
-ANTHROPIC_NOT_ALLOWED = "Anthropic: this API key may not use this model or feature"
+ANTHROPIC_NO_MODEL = "Anthropic: this model is not available to these credentials"
+ANTHROPIC_NOT_ALLOWED = "Anthropic: these credentials may not use this model or feature"
+#: A federated sign-in (an identity token exchanged for an access token) that
+#: Anthropic turned down: almost always a rule that does not match the token.
+ANTHROPIC_IDENTITY_REFUSED = ("Anthropic: this install's identity was refused (Claude Console, Workload identity, "
+                              "authentication history says why)")
+ANTHROPIC_EXCHANGE_FAILED = "Anthropic: the sign-in exchange failed"
 OVERLOADED = "Anthropic: the API is overloaded for everyone right now (not this account's limit); try again later"
 TOO_MANY_TOKENS = "Anthropic: a call's max_tokens is over the model's limit; lower the seat's max_tokens option"
 
@@ -80,6 +85,8 @@ def describe(exc: BaseException) -> str:
             # Case-blind: an error mid-stream arrives as an event typed "throttlingException".
             if code.lower() == want_code.lower() and phrase in message:
                 return ours
+    if "WorkloadIdentityError" in _classes(exc):  # before the body: its body can say authentication_error
+        return ANTHROPIC_IDENTITY_REFUSED if getattr(exc, "status_code", None) in (401, 403) else ANTHROPIC_EXCHANGE_FAILED
     body = getattr(exc, "body", None)
     if isinstance(body, dict) and isinstance(body.get("error"), dict):
         kind, message = str(body["error"].get("type", "")), str(body["error"].get("message", "")).lower()

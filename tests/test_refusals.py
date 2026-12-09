@@ -3,7 +3,7 @@ import pytest
 from botocore.exceptions import (ClientError, LoginRefreshRequired, MissingDependencyException,
                                  NoCredentialsError)
 
-from sportspicker_ai.refusals import (ANTHROPIC_KEY_REFUSED, ANTHROPIC_NO_MODEL, ANTHROPIC_NOT_ALLOWED,
+from sportspicker_ai.refusals import (ANTHROPIC_EXCHANGE_FAILED, ANTHROPIC_IDENTITY_REFUSED, ANTHROPIC_KEY_REFUSED, ANTHROPIC_NO_MODEL, ANTHROPIC_NOT_ALLOWED,
                                       EXPIRED_LOGIN, NEEDS_CRT, NEEDS_PROFILE, NO_CREDENTIALS, NO_CREDIT,
                                       NO_MODEL_ACCESS, NOT_ON_ACCOUNT, OVERLOADED, THROTTLED, USE_CASE_FORM,
                                       describe)
@@ -53,7 +53,8 @@ def test_credential_failures_are_named():
 def test_every_message_fits_the_column_it_is_stored_in():
     for message in (USE_CASE_FORM, NOT_ON_ACCOUNT, NO_MODEL_ACCESS, NEEDS_PROFILE, NEEDS_CRT,
                     EXPIRED_LOGIN, NO_CREDENTIALS, THROTTLED, ANTHROPIC_KEY_REFUSED, NO_CREDIT,
-                    ANTHROPIC_NO_MODEL, ANTHROPIC_NOT_ALLOWED):
+                    ANTHROPIC_NO_MODEL, ANTHROPIC_NOT_ALLOWED, ANTHROPIC_IDENTITY_REFUSED,
+                    ANTHROPIC_EXCHANGE_FAILED):
         assert 0 < len(message) <= 128
 
 
@@ -140,3 +141,16 @@ def test_a_ceiling_above_the_model_s_limit_is_named():
     from sportspicker_ai.refusals import TOO_MANY_TOKENS
     assert describe(_api_error("BadRequestError", 400, "invalid_request_error",
                                "max_tokens: 100000 > 64000, which is the maximum allowed")) == TOO_MANY_TOKENS
+
+
+@pytest.mark.parametrize("status, ours", [(401, "identity"), (403, "identity"), (500, "exchange"), (None, "exchange")])
+def test_a_federated_sign_in_failure_is_named_and_never_its_text(status, ours):
+    from anthropic import WorkloadIdentityError
+    said = describe(WorkloadIdentityError("Token exchange failed: eyJsecret.jwt", status_code=status))
+    assert said == (ANTHROPIC_IDENTITY_REFUSED if ours == "identity" else ANTHROPIC_EXCHANGE_FAILED)
+    assert "eyJ" not in said
+
+
+def test_api_refusals_name_no_kind_of_credential():
+    # Locally an API key, on a cloud a federated sign-in: the model refusals fit both.
+    assert "API key" not in ANTHROPIC_NO_MODEL and "API key" not in ANTHROPIC_NOT_ALLOWED

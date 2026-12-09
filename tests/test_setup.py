@@ -374,7 +374,7 @@ API_ANSWERS = {"provider": "anthropic", "model": API_HAIKU, "seat-name": "haiku"
                "max-tokens-per-run": "20000", "monthly-usd": "5"}
 
 
-def test_an_api_install_needs_only_its_key_no_aws_and_no_form():
+def test_an_api_install_needs_only_its_client_no_aws_and_no_form():
     api = _Api(models=[API_HAIKU, "claude-sonnet-5-5"])
     clients_for = _for(anthropic=AnthropicClients(client=api))
     sink = Sink()
@@ -383,7 +383,7 @@ def test_an_api_install_needs_only_its_key_no_aws_and_no_form():
     assert not any(k.startswith("company") or k == "confirm" for k in asked)
     assert ("seat", "haiku", "anthropic", API_HAIKU, 3, 20000) in sink.written and ("cap", "demo", "5") in sink.written
     assert sink.checks == [("haiku", "ok")]
-    assert "Anthropic API key: ok" in said
+    assert "Anthropic: connected" in said
 
 
 def test_a_refused_key_stops_before_anything_is_asked_or_written():

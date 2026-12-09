@@ -23,8 +23,8 @@ done from the terminal: no console.
   default, and the Support API needs a paid support plan.
 
 Anthropic's API (provider "anthropic") needs none of the AWS steps: no form,
-no quota hold. A key is proven by listing models, which costs nothing
-(check_anthropic_key); a new account also needs prepaid credit, which only
+no quota hold. Its credentials are proven by listing models, which costs nothing
+(check_anthropic_access); a new account also needs prepaid credit, which only
 a call can show (anthropic_probe answers NO_CREDIT). anthropic_models and
 anthropic_probe are the API's twins of candidate_models and probe.
 
@@ -188,9 +188,9 @@ def quota_holds(bedrock, quotas, model_ids: list[str]) -> QuotaHolds:
     return QuotaHolds(held=held, unmatched=[m for m, keys in wanted.items() if not keys & found])
 
 
-def check_anthropic_key(client) -> str | None:
-    """None when Anthropic's API takes the key, else why not (refusals.describe).
-    Listing models proves the key and spends nothing."""
+def check_anthropic_access(client) -> str | None:
+    """None when Anthropic's API takes the client's credentials, else why not
+    (refusals.describe). Listing models proves them and spends nothing."""
     try:
         next(iter(client.models.list()), None)
     except Exception as exc:
@@ -199,7 +199,7 @@ def check_anthropic_key(client) -> str | None:
 
 
 def anthropic_models(client) -> list[str]:
-    """The API's model ids this key may use that have a price, sorted."""
+    """The API's model ids these credentials may use that have a price, sorted."""
     return sorted({m.id for m in client.models.list() if price_for("anthropic", m.id) is not None})
 
 

@@ -43,10 +43,16 @@ python -m venv .venv
 ## Using it
 
 `sportspicker-api` pins this repository by commit. To run an agent for real
-you need either an Anthropic API key (console.anthropic.com, with prepaid
-credit) or an AWS account whose Bedrock can call the seat's model; see the
-API's README. A new AWS account can have every Bedrock quota held at 0 until
-AWS Support lifts it, so the API key is the quicker start.
+you need either Anthropic's API (an organization at console.anthropic.com,
+with prepaid credit) or an AWS account whose Bedrock can call the seat's
+model; see the API's README. A new AWS account can have every Bedrock quota
+held at 0 until AWS Support lifts it, so Anthropic's API is the quicker start.
+
+An Anthropic seat is handed a ready-made `anthropic.AsyncAnthropic` client
+(`seats.model_factory(anthropic_client=...)`), and setup a sync
+`anthropic.Anthropic` (`setup.AnthropicClients`). How that client signs in,
+an API key or a federated workload identity, is the caller's choice; nothing
+here reads a key.
 
 ## Licence
 

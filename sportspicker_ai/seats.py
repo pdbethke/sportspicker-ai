@@ -79,30 +79,31 @@ def seat_error(seat: Seat) -> str | None:
     return None
 
 
-def model_factory(*, bedrock_region, anthropic_key, boto_session=None):
+def model_factory(*, bedrock_region, anthropic_client, boto_session=None):
     """seat -> its Strands model. Each reader (a no-argument callable) is
     called only for a seat of its provider, so an install sets only what its
     seats use; a reader refuses with NotSetUp, in our words."""
     def make(seat: Seat):
         if seat.provider == "anthropic":
-            return model_for(seat, anthropic_key=anthropic_key())
+            return model_for(seat, anthropic_client=anthropic_client())
         return model_for(seat, region=bedrock_region(), boto_session=boto_session)
     return make
 
 
-def model_for(seat: Seat, *, region: str | None = None, boto_session=None, anthropic_key: str | None = None):
+def model_for(seat: Seat, *, region: str | None = None, boto_session=None, anthropic_client=None):
     """The seat's Strands model. A Bedrock seat needs the region (where the
     account has Bedrock model access is the deployment's fact, not ours); an
-    Anthropic seat needs the API key. Each call of an Anthropic seat is
+    Anthropic seat needs an anthropic.AsyncAnthropic client, signed in however
+    the install signs in (a key, a federated identity: the caller's choice). Each call of an Anthropic seat is
     capped at its `max_tokens` option, else at the run's ceiling: the API
     requires a cap on every call, and one call can never usefully exceed
     the run's."""
     if seat.provider == "anthropic":
         from strands.models.anthropic import AnthropicModel
 
-        if not anthropic_key:
-            raise NotSetUp("anthropic_key: an anthropic seat needs this install's Anthropic API key")
-        return AnthropicModel(client_args={"api_key": anthropic_key}, model_id=seat.model_id,
+        if anthropic_client is None:
+            raise NotSetUp("anthropic_client: an anthropic seat needs this install's Anthropic client")
+        return AnthropicModel(client=anthropic_client, model_id=seat.model_id,
                               max_tokens=call_ceiling(seat))
     from strands.models.bedrock import BedrockModel
 

@@ -83,7 +83,7 @@ class BedrockClients:
 
 @dataclass(frozen=True)
 class AnthropicClients:
-    client: object    # anthropic.Anthropic: the key check, the models, the probes
+    client: object    # anthropic.Anthropic, signed in by the caller: the access check, the models, the probes
 
 
 ClientsFor = Callable[[str], "BedrockClients | AnthropicClients"]
@@ -129,9 +129,9 @@ def _line(probe: access.Probe) -> str:
 
 def credentials(provider: str, clients, say: Say) -> None:
     if provider == "anthropic":
-        if (wrong := access.check_anthropic_key(clients.client)) is not None:
+        if (wrong := access.check_anthropic_access(clients.client)) is not None:
             raise SetupStopped(wrong)
-        say("Anthropic API key: ok")
+        say("Anthropic: connected")
         return
     if (wrong := access.check_credentials(clients.sts)) is not None:
         raise SetupStopped(wrong)
@@ -313,7 +313,7 @@ def _provider(sink: Sink, ask: Ask) -> tuple[str | None, list[str]]:
     in_use = sorted({s.provider for s in sink.seats() if s.enabled})
     if in_use:
         return None, in_use
-    chosen = ask("provider", "Provider: anthropic (an API key from console.anthropic.com) or bedrock "
+    chosen = ask("provider", "Provider: anthropic (Anthropic's API, console.anthropic.com) or bedrock "
                              "(an AWS account cleared for Bedrock)").strip().lower()
     if chosen not in PROVIDERS:
         raise SetupStopped(f"--provider: bedrock or anthropic, not {chosen!r}")

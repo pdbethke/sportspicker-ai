@@ -264,12 +264,21 @@ def _api_error(cls_name, status, kind, message):
                                         body={"type": "error", "error": {"type": kind, "message": message}})
 
 
-def test_the_api_key_is_proven_by_listing_models_which_costs_nothing():
-    from sportspicker_ai.access import check_anthropic_key
+def test_access_is_proven_by_listing_models_which_costs_nothing():
+    from sportspicker_ai.access import check_anthropic_access
     from sportspicker_ai.refusals import ANTHROPIC_KEY_REFUSED
-    assert check_anthropic_key(_Api(models=["claude-haiku-5-5"])) is None
+    assert check_anthropic_access(_Api(models=["claude-haiku-5-5"])) is None
     refused = _Api(error=_api_error("AuthenticationError", 401, "authentication_error", "invalid x-api-key"))
-    assert check_anthropic_key(refused) == ANTHROPIC_KEY_REFUSED
+    assert check_anthropic_access(refused) == ANTHROPIC_KEY_REFUSED
+
+
+def test_a_refused_federated_sign_in_is_in_our_words():
+    from anthropic import WorkloadIdentityError
+
+    from sportspicker_ai.access import check_anthropic_access
+    from sportspicker_ai.refusals import ANTHROPIC_IDENTITY_REFUSED
+    refused = _Api(error=WorkloadIdentityError("rule mismatch for eyJsecret", status_code=401))
+    assert check_anthropic_access(refused) == ANTHROPIC_IDENTITY_REFUSED
 
 
 def test_the_api_s_models_offered_are_the_priced_ones_sorted():

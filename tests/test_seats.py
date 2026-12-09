@@ -66,23 +66,29 @@ def test_an_id_of_the_other_provider_is_refused_as_unpriced():
     assert seat_error(seat(model_id=API)) == f"no price is known for {API}"
 
 
-def test_an_api_seat_s_model_needs_the_key_and_caps_each_call():
+def _client():
+    import anthropic
+    return anthropic.AsyncAnthropic(api_key="sk-test")
+
+
+def test_an_api_seat_s_model_needs_a_client_and_caps_each_call():
     from sportspicker_ai.refusals import NotSetUp
-    # Where the key comes from is the install's to say (a variable locally, a
-    # secret on AWS), so this names neither.
-    with pytest.raises(NotSetUp, match="Anthropic API key") as caught:
+    # How the client signs in is the install's to say (a key locally, federation
+    # on a cloud), so this names neither.
+    with pytest.raises(NotSetUp, match="anthropic_client") as caught:
         model_for(seat(provider="anthropic", model_id=API))
-    assert "ANTHROPIC_API_KEY" not in str(caught.value)
-    model = model_for(seat(provider="anthropic", model_id=API), anthropic_key="sk-test")
+    assert "key" not in str(caught.value).lower()
+    client = _client()
+    model = model_for(seat(provider="anthropic", model_id=API), anthropic_client=client)
     config = model.get_config()
     assert config["model_id"] == API and config["max_tokens"] == 20000  # the run's ceiling
-    assert model.client.api_key == "sk-test"
-    capped = model_for(seat(provider="anthropic", model_id=API, options={"max_tokens": 900}), anthropic_key="sk-test")
+    assert model.client is client  # the given client, not one built from client_args
+    capped = model_for(seat(provider="anthropic", model_id=API, options={"max_tokens": 900}), anthropic_client=client)
     assert capped.get_config()["max_tokens"] == 900
 
 
 def test_an_api_seat_needs_no_region():
-    model = model_for(seat(provider="anthropic", model_id=API), anthropic_key="sk-test", region=None)
+    model = model_for(seat(provider="anthropic", model_id=API), anthropic_client=_client(), region=None)
     assert model.get_config()["model_id"] == API
 
 
@@ -101,5 +107,6 @@ def test_the_model_factory_reads_only_the_setting_its_seat_s_provider_needs(monk
 
     def no_region():
         raise AssertionError("a region was read for an anthropic seat")
-    make = module.model_factory(bedrock_region=no_region, anthropic_key=lambda: "sk-test")
-    assert make(seat(provider="anthropic", model_id=API)) == "model" and seen == [{"anthropic_key": "sk-test"}]
+    client = object()
+    make = module.model_factory(bedrock_region=no_region, anthropic_client=lambda: client)
+    assert make(seat(provider="anthropic", model_id=API)) == "model" and seen == [{"anthropic_client": client}]
