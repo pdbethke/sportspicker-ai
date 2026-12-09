@@ -77,6 +77,8 @@ def describe(exc: BaseException) -> str:
     """Our sentence for a known refusal, else the exception's class name."""
     if isinstance(exc, NotSetUp):
         return str(exc)[:128]
+    if isinstance(exc.__cause__, NotSetUp):  # raised inside an SDK's sign-in, which wraps it ("Connection error.")
+        return str(exc.__cause__)[:128]
     response = getattr(exc, "response", None)
     if isinstance(response, dict):
         error = response.get("Error") or {}

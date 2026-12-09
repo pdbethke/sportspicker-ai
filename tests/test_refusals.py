@@ -154,3 +154,26 @@ def test_a_federated_sign_in_failure_is_named_and_never_its_text(status, ours):
 def test_api_refusals_name_no_kind_of_credential():
     # Locally an API key, on a cloud a federated sign-in: the model refusals fit both.
     assert "API key" not in ANTHROPIC_NO_MODEL and "API key" not in ANTHROPIC_NOT_ALLOWED
+
+
+def test_a_setting_missing_inside_the_sdk_s_sign_in_keeps_its_words():
+    # The SDK runs a caller's identity-token provider while building a request and
+    # reports any failure there as "Connection error."; ours is its cause.
+    import anthropic
+    import httpx
+
+    from sportspicker_ai.refusals import NotSetUp
+    try:
+        try:
+            raise NotSetUp("AWS: outbound web identity federation is off for this account")
+        except NotSetUp as missing:
+            raise anthropic.APIConnectionError(request=httpx.Request("GET", "https://api.anthropic.com/v1/models")) from missing
+    except anthropic.APIConnectionError as exc:
+        assert describe(exc) == "AWS: outbound web identity federation is off for this account"
+
+
+def test_a_lost_connection_is_still_its_class_name():
+    import anthropic
+    import httpx
+    exc = anthropic.APIConnectionError(request=httpx.Request("GET", "https://api.anthropic.com/v1/models"))
+    assert describe(exc) == "APIConnectionError"
